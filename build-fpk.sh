@@ -15,6 +15,8 @@ if [ -z "${FNPACK}" ] || [ ! -x "${FNPACK}" ]; then
 fi
 
 VERSION="$(awk -F'=' '/^version/{gsub(/ /,"",$2);print $2}' manifest)"
+APPNAME="$(awk -F'=' '/^appname/{gsub(/ /,"",$2);print $2}' manifest)"
+[ -n "${APPNAME}" ] || { echo "错误：manifest 缺少 appname" >&2; exit 1; }
 [ -n "${VERSION}" ] || { echo "错误：manifest 缺少 version" >&2; exit 1; }
 
 # 语法自检，避免把错误代码打进包
@@ -30,9 +32,18 @@ build_arch() {
   cp -r app cmd config ICON.PNG ICON_256.PNG manifest "${stage}/"
   sed -i "s/^platform .*/platform              = ${platform}/" "${stage}/manifest"
   chmod +x "${stage}/cmd/"*
-  ( cd "${stage}" && "${FNPACK}" build -d . >/dev/null )
+  # fnpack 1.3.x 起默认要求开发者证书签名；未导入证书时退回 --nosign（本地/手动安装可用，
+  # 上架商店请先在开发者中心下载 developer.key / developer.crt 并执行
+  #   fnpack cert import -key developer.key -crt developer.crt
+  if [ "${FNPACK_SIGN:-auto}" = "0" ]; then SIGN_ARGS="--nosign"; else SIGN_ARGS=""; fi
+  if [ -z "${SIGN_ARGS}" ] && ! "${FNPACK}" cert status 2>/dev/null | grep -q 'Certificate:.*[a-z0-9]'; then
+    case "$("${FNPACK}" cert status 2>/dev/null | head -1)" in
+      *"not configured"*) SIGN_ARGS="--nosign" ;;
+    esac
+  fi
+  ( cd "${stage}" && "${FNPACK}" build -d . ${SIGN_ARGS} >/dev/null )
   local out="dist/xte-${VERSION}-${suffix}.fpk"
-  mv "${stage}/${APPNAME:-xte}.fpk" "${out}"
+  mv "${stage}/${APPNAME}.fpk" "${out}"
   echo "built: ${out} ($(du -h "${out}" | cut -f1))"
 }
 

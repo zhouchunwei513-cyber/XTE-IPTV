@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0.06" y1="0" x2="0.94" y2="1">
+      <stop offset="0" stop-color="#3E5DFF"/>
+      <stop offset="0.48" stop-color="#5A31F0"/>
+      <stop offset="1" stop-color="#9218CE"/>
+    </linearGradient>
+    <radialGradient id="hl" cx="0.18" cy="0.02" r="1.05">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.42"/>
+      <stop offset="0.62" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.20"/>
+      <stop offset="0.38" stop-color="#ffffff" stop-opacity="0.02"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="scr" x1="0.1" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.62" stop-color="#F4F7FF"/>
+      <stop offset="1" stop-color="#E3EAFF"/>
+    </linearGradient>
+    <linearGradient id="pl" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4B34F5"/>
+      <stop offset="1" stop-color="#9C1CD8"/>
+    </linearGradient>
+    <filter id="sh" x="-45%" y="-45%" width="190%" height="190%">
+      <feDropShadow dx="0" dy="7" stdDeviation="9" flood-color="#150735" flood-opacity="0.42"/>
+    </filter>
+    <filter id="psh" x="-60%" y="-60%" width="220%" height="220%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#3B1F9E" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <!-- 底板 -->
+  <rect width="256" height="256" rx="58" fill="url(#bg)"/>
+  <rect width="256" height="256" rx="58" fill="url(#hl)"/>
+  <rect width="256" height="256" rx="58" fill="url(#gloss)"/>
+  <rect x="4.5" y="4.5" width="247" height="247" rx="54.5" fill="none" stroke="#ffffff" stroke-opacity="0.20" stroke-width="1.6"/>
+
+  <!-- 信号弧 -->
+  <g stroke="#ffffff" fill="none" stroke-linecap="round">
+    <path d="M186 52 A25 25 0 0 1 211 77" stroke-width="9" stroke-opacity="0.92"/>
+    <path d="M190 35 A42 42 0 0 1 232 77" stroke-width="8" stroke-opacity="0.34"/>
+  </g>
+
+  <!-- 屏幕 -->
+  <g filter="url(#sh)">
+    <rect x="55" y="74" width="146" height="114" rx="30" fill="url(#scr)"/>
+  </g>
+  <rect x="55" y="74" width="146" height="114" rx="30" fill="none" stroke="#ffffff" stroke-opacity="0.85" stroke-width="1.4"/>
+  <rect x="56.5" y="75.5" width="143" height="111" rx="28.5" fill="none" stroke="#9FB3E8" stroke-opacity="0.35" stroke-width="1"/>
+
+  <!-- 播放键 -->
+  <g filter="url(#psh)">
+    <path d="M119 106 Q119 99 127 104 L157 123 Q163 128 157 133 L127 152 Q119 157 119 150 Z" fill="url(#pl)"/>
+  </g>
+  <!-- 屏幕高光 -->
+  <path d="M78 84 Q58 88 58 106 L58 92 Q58 78 76 77 L172 77 Q190 78 190 92 L190 100 Q186 86 168 84 Z" fill="#ffffff" fill-opacity="0.55"/>
+</svg>

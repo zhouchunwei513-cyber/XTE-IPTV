@@ -1,8 +1,25 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.4
+# XTE-IPTV 直播代理 (FPK) v5.2.5
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.4（当前）：同名多源自动优选 + 故障自动切换**
+- **v5.2.5（当前）：包名 xte → xte-iptv + 新图标（上架商店）**
+  - **为什么要改**：飞牛商店「注册包名」要求 5~30 位，旧 `appname = xte` 只有 3 位，无法注册。
+    `manifest` 现为 `appname = xte-iptv`、`display_name = XTE-IPTV`、`desktop_applaunchname = xte-iptv.Application`，
+    `app/ui/config` 的键同步改为 `xte-iptv.Application`（改一处漏一处会导致桌面图标点不开）。
+  - **旧数据自动接管**：`main.js` 顶部 `migrateLegacyData()` 在 `DATA_DIR` 建好后、读配置之前执行：
+    新目录里 `config/sources/channels/check/blocked/groups` 全都不存在 + 旧目录存在（默认
+    `/vol3/@appdata/xte/data`，`XTE_LEGACY_DATA_DIRS` 可覆盖，冒号分隔）→ 复制文件与 `sources/`，
+    写 `.legacy-migrated` 只跑一次。**改名类改动必须保留这段，否则老用户升级等于全新安装。**
+  - **图标**：`assets/icon.svg` 是唯一源文件（紫蓝渐变圆角底 + 玻璃屏 + 渐变播放键 + 信号弧），
+    由它导出 `ICON.PNG`(64)/`ICON_256.PNG`(256)/`app/ui/images/icon_{64,256}.png` 与
+    `assets/icon-512.png`、`assets/icon-1024.png`。渲染方式：chromium headless 截图 1024 再 LANCZOS 缩放。
+  - **打包**：fnpack 1.3.3 起默认要求开发者证书，未导入会报 `Packing failed. Developer certificate is not configured.`。
+    `build-fpk.sh` 检测 `fnpack cert status`，未配置则自动 `--nosign`（本地/手动安装可用）；
+    上架前需 `fnpack cert import -key developer.key -crt developer.crt`（开发者中心下发）。
+    产物名从 manifest 的 `appname` 推导，`dist/xte-<ver>-<arch>.fpk`。
+  - **实测**：dev 新目录 + 假旧目录首次启动命中迁移、二次启动不重复；`/api/status`=5.2.5；包内 manifest/图标/载荷校验一致。
+
+- **v5.2.4（上一版）：同名多源自动优选 + 故障自动切换**
   - **需求**：用户「同一个频道有好几个源，能不能自动切换质量最优的源」。现网 876 频道里 423 个
     属于同名多源（119 组），此前平铺在播放列表里，用户只能自己试。
   - **① 分组** `groupKeyOf(ch)` = `n:` + `normChannelName(name)`（全角转半角、去括号、剥

@@ -2,7 +2,14 @@
 
 > 飞牛 NAS（fnOS）上的 IPTV 直播源统一管理与智能代理。标准 HLS 输出，**无转码、零第三方依赖**，手机 / 平板 / 电视 / 电脑全终端直接看。
 
-[![version](https://img.shields.io/badge/version-5.2.4-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
+[![version](https://img.shields.io/badge/version-5.2.5-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
+
+## v5.2.5 更新（应用改名为 xte-iptv + 全新图标，准备上架商店）
+
+- **包名**：`appname` 由 `xte` 改为 **`xte-iptv`**（飞牛商店注册包名规则要求 5~30 位，`xte` 只有 3 位）；`display_name` 改为 `XTE-IPTV`。
+- **老数据自动接管**：新包首次启动时，若新数据目录为空且存在旧目录 `/vol3/@appdata/xte/data`，自动复制 `config/sources/channels/check/blocked/groups` 与 `sources/`，**老用户升级后源、频道、屏蔽名单、优选配置都还在**（只迁移一次，写 `.legacy-migrated` 标记）。
+- **全新图标**：紫蓝渐变圆角底 + 玻璃质感屏幕 + 渐变播放键 + 信号弧，64px 下依然清晰；图标源文件在 `assets/icon.svg`（1024/512/256/64 已生成）。
+- **打包**：适配 fnpack 1.3.x（默认强制开发者证书签名），脚本在未导入证书时自动退回 `--nosign`，导入后用 `fnpack cert import` 即自动签名。
 
 ## v5.2.4 更新（同名多源自动优选 + 故障自动切换）
 
@@ -94,7 +101,7 @@ RSS 超 `memSoftLimitMB`(700) 清空闲缓存与停滞回源；超 `memHardLimit
 
 ### 飞牛 fnOS
 
-1. 下载最新版 `xte-5.2.4-x86_64.fpk`（x86_64 NAS）或 `xte-5.2.4-aarch64.fpk`（ARM NAS），见 [Releases](../../releases)，仓库 `dist/` 目录里也有同名文件。
+1. 下载最新版 `xte-5.2.5-x86_64.fpk`（x86_64 NAS）或 `xte-5.2.5-aarch64.fpk`（ARM NAS），见 [Releases](../../releases)，仓库 `dist/` 目录里也有同名文件。
 2. 打开 fnOS「应用中心」→ 右上角「手动安装」→ 选择 fpk 文件。
 3. 安装完成后打开 XTE，在「源管理」里添加你的 IPTV 订阅地址或上传 m3u 文件。
 4. 把播放地址（`http://<NAS内网IP>:34500/m3u/inner.m3u8`）填进任意支持 HLS 的播放器即可观看。

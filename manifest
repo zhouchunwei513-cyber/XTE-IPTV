@@ -1,7 +1,7 @@
-appname               = xte
-version               = 5.2.4
-display_name          = XTE
-desc                  = XTE-IPTV v5.2.4：IPTV 直播源统一管理与智能代理。本版新增「同名多源自动优选」：同一个频道在多个源里都有的，播放列表只输出当前最优的一条（先看质量检测结果，再看码率与响应速度）；播放失败自动切换到组内其它源，播放器无需重连；播放列表去重后频道数从 876 降到 572，每个频道只留一条；频道管理页新增多源优选面板，可查看每组各个源的质量、手动锁定某个源或一键重新优选。
+appname               = xte-iptv
+version               = 5.2.5
+display_name          = XTE-IPTV
+desc                  = XTE-IPTV v5.2.5：IPTV 直播源统一管理与智能代理。把多个直播源统一管理，对外输出一条标准 HLS 播放地址，全终端通用、不转码、零依赖。支持同名多源自动优选（同频道多条源自选最优，876 个频道收敛为 572 条，失效自动切换）、频道质量三级检测（优秀/一般/失效，带失败原因与码率）、失效频道一键删除且源刷新不会复活、智能缓冲预取抗抖动、内存看门狗自动守护（RSS 稳定在几十 MB）、内网/IPv6/FRP 多线路自适应、管理后台密码保护。
 platform              = x86
 source                = thirdparty
 maintainer            = XTE
@@ -11,4 +11,4 @@ service_port          = 34500
 checkport             = true
 ctl_stop              = true
 desktop_uidir         = ui
-desktop_applaunchname = xte.Application
+desktop_applaunchname = xte-iptv.Application

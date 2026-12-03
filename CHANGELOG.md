@@ -1,3 +1,33 @@
+## v5.2.5 (2026-12-03) — 包名改为 xte-iptv + 全新图标（上架飞牛商店准备）
+
+### 变更
+
+- **`appname`: `xte` → `xte-iptv`**：飞牛商店「注册包名」要求 5~30 位，`xte` 仅 3 位无法注册。
+  `manifest` 的 `display_name` 同步改为 `XTE-IPTV`，`desktop_applaunchname` 与 `app/ui/config`
+  的键改为 `xte-iptv.Application`（桌面图标标题 `XTE-IPTV`）。
+- **旧数据自动接管**（关键，避免改名后老用户数据"消失"）：`DATA_DIR` 首次启动时，若
+  新目录中 `config/sources/channels/check/blocked/groups` 一个都不存在，且旧目录
+  （默认 `/vol3/@appdata/xte/data`，可用 `XTE_LEGACY_DATA_DIRS` 覆盖，冒号分隔多路径）存在，
+  则复制全部数据文件与 `sources/` 子目录，并写 `.legacy-migrated` 标记只执行一次。
+  迁移结果同时输出到 stdout 与 INFO 日志「已从旧数据目录接管 …」。
+- **全新图标**：`ICON.PNG`(64) / `ICON_256.PNG`(256) / `app/ui/images/icon_{64,256}.png`
+  全部替换为紫蓝渐变圆角底 + 玻璃屏 + 渐变播放键 + 信号弧；源文件 `assets/icon.svg`，
+  另导出 `assets/icon-512.png`、`assets/icon-1024.png` 供商店/宣传使用。
+- **打包脚本**：适配 fnpack 1.3.3（新版默认要求开发者证书签名，未配置会直接 `Packing failed`）。
+  `build-fpk.sh` 现在从 manifest 读取 `appname` 作为产物名来源，并在检测到证书未配置时自动加
+  `--nosign`；可用 `FNPACK_SIGN=0` 强制不签名。导入证书：
+  `fnpack cert import -key developer.key -crt developer.crt`。
+
+### 验证
+
+- dev 实例（`PORT=34511`，新数据目录 + 假「旧目录」）：首次启动日志
+  `[migrate] 已从旧数据目录接管 /tmp/legacy-xte/data（config.json, sources.json, channels.json, blocked.json, groups.json, sources/）`，
+  频道/源/屏蔽名单全部可用；二次启动不再迁移（`.legacy-migrated` 生效）。
+- `/api/status` = `5.2.5`；`/` 页面版本串 `v5.2.5`。
+- 打包产物 `dist/xte-5.2.5-x86_64.fpk` / `-aarch64.fpk`（约 195 KB），解包核对：`appname=xte-iptv`、
+  `display_name=XTE-IPTV`、`platform=x86|arm`、`ICON.PNG` 64×64、`ICON_256.PNG` 256×256、
+  `app.tgz` 内 `server/main.js` 与工作副本 sha256 一致。
+
 # 更新日志
 
 ## v5.2.4 (2026-11-19) — 同名多源自动优选 + 故障自动切换

@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.4';
+const APP_VERSION = '5.2.5';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -50,6 +50,44 @@ const APP_VERSION = '5.2.4';
 const DATA_DIR = process.env.DATA_DIR || path.join(os.tmpdir(), 'xte-data');
 const WWW_DIR = path.join(__dirname, '..', 'www');
 fs.mkdirSync(DATA_DIR, { recursive: true });
+
+// ---------------------------------------------------------------------------
+// v5.2.5：包名由 xte 改为 xte-iptv（上架飞牛商店，原 appname 只有 3 位不符合 5~30 位规则）
+// 新数据目录首次启动时自动接管旧目录的数据，老用户升级后源/频道/屏蔽名单/优选配置都不丢。
+// 只在「新目录里一个数据文件都没有」时迁移，避免覆盖用户后来导入的内容。
+// ---------------------------------------------------------------------------
+const LEGACY_DATA_DIRS = String(process.env.XTE_LEGACY_DATA_DIRS || '/vol3/@appdata/xte/data')
+  .split(':').filter(Boolean);
+const MIGRATE_FILES = ['config.json', 'sources.json', 'channels.json', 'check.json', 'blocked.json', 'groups.json'];
+let migrationNote = '';
+(function migrateLegacyData() {
+  try {
+    const marker = path.join(DATA_DIR, '.legacy-migrated');
+    if (fs.existsSync(marker)) return;
+    if (MIGRATE_FILES.some((f) => fs.existsSync(path.join(DATA_DIR, f)))) return;
+    for (const dir of LEGACY_DATA_DIRS) {
+      if (!dir || path.resolve(dir) === path.resolve(DATA_DIR)) continue;
+      if (!fs.existsSync(path.join(dir, 'channels.json')) && !fs.existsSync(path.join(dir, 'sources.json'))) continue;
+      const copied = [];
+      for (const f of MIGRATE_FILES) {
+        const from = path.join(dir, f);
+        if (!fs.existsSync(from)) continue;
+        try { fs.copyFileSync(from, path.join(DATA_DIR, f)); copied.push(f); } catch (e) { /* 单个文件失败不影响其它 */ }
+      }
+      const legacySources = path.join(dir, 'sources');
+      if (fs.existsSync(legacySources)) {
+        try { fs.cpSync(legacySources, path.join(DATA_DIR, 'sources'), { recursive: true }); copied.push('sources/'); } catch (e) {}
+      }
+      if (!copied.length) continue;
+      try { fs.writeFileSync(marker, new Date().toISOString() + ' from ' + dir + '\n'); } catch (e) {}
+      migrationNote = '已从旧数据目录接管 ' + dir + '（' + copied.join(', ') + '）';
+      console.log('[migrate] ' + migrationNote);
+      break;
+    }
+  } catch (e) {
+    console.log('[migrate] 旧数据迁移失败：' + e.message);
+  }
+})();
 
 const PORT = parseInt(
   process.env.TRIM_SERVICE_PORT ||
@@ -159,6 +197,8 @@ function log(level, msg, extra) {
   if (level === 'error') console.error(line);
   else console.log(line);
 }
+
+if (migrationNote) log('info', migrationNote);
 function safeStringify(o) {
   try { return JSON.stringify(o); } catch { return '[unserializable]'; }
 }

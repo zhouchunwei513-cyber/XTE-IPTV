@@ -1,7 +1,7 @@
 {
     ".url": {
-        "xte.Application": {
-            "title": "XTE",
+        "xte-iptv.Application": {
+            "title": "XTE-IPTV",
             "icon": "images/icon_{0}.png",
             "type": "url",
             "protocol": "http",
