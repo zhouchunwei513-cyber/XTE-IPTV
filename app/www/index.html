@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XTE-IPTV 直播代理 v5.2.6</title>
+<title>XTE-IPTV 直播代理 v5.2.7</title>
 <style>
   :root{
     --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --border:#2a323d;
@@ -123,7 +123,7 @@
 <body>
 <div class="app">
   <aside class="side">
-    <div class="logo">XTE-IPTV<small>直播代理 v5.2.6</small></div>
+    <div class="logo">XTE-IPTV<small>直播代理 v5.2.7</small></div>
     <nav class="nav">
       <a data-tab="dash" class="active">仪表盘</a>
       <a data-tab="sources">源管理</a>
@@ -131,7 +131,7 @@
       <a data-tab="settings">系统设置</a>
       <a data-tab="logs">运行日志</a>
     </nav>
-    <div class="ver" id="ver">v5.2.6</div>
+    <div class="ver" id="ver">v5.2.7</div>
   </aside>
 
   <main class="main">
@@ -293,6 +293,18 @@
           <div class="field"><label>源自动刷新周期（分钟，0=关闭）</label><input type="number" id="cfg_refreshIntervalMin"></div>
         </div>
         <div style="margin-top:16px"><button onclick="saveConfig()">保存设置</button></div>
+      </div>
+
+      <div class="panel" style="margin-top:18px">
+        <h2>服务端口</h2>
+        <p class="desc">安装端口 <code id="port_default">34500</code>；如需与其它服务错开端口，可改成 1024~65535 之间的值，
+          <strong>保存后立即切换监听</strong>（不用重启应用）。切换后请用 <code>http://&lt;NAS地址&gt;:新端口/</code> 重新打开后台，
+          电视/播放器里的订阅地址也要换成新端口（仪表盘会自动显示新地址）。新端口被占用时自动回滚到原端口。</p>
+        <div class="settings-grid">
+          <div class="field"><label>监听端口</label><input type="number" id="cfg_port" min="1024" max="65535" placeholder="34500"></div>
+        </div>
+        <p class="desc" id="port_status" style="margin-top:10px"></p>
+        <div style="margin-top:12px"><button onclick="savePort()">保存并切换端口</button></div>
       </div>
 
       <div class="panel" style="margin-top:18px">
@@ -534,7 +546,7 @@ function renderLineUrls() {
   });
 
 let _playUrlsLoaded = false;
-// v5.2.6 播放地址访问令牌：开启后所有播放地址都要带 ?k=
+// v5.2.7 播放地址访问令牌：开启后所有播放地址都要带 ?k=
 let PLAY_KEY = '';
 function withPlayKeyFE(u) {
   if (!PLAY_KEY || !u) return u;
@@ -821,7 +833,7 @@ function renderQualitySummary() {
     '：<b>优秀 ' + (qualityStats.ok || 0) + '</b> · 一般 ' + (qualityStats.fairCount || 0) +
     ' · <b style="color:var(--err)">失效 ' + (qualityStats.badCount || 0) + '</b>';
 }
-// ---- 多源优选（v5.2.6）----
+// ---- 多源优选（v5.2.7）----
 let groupData = null;
 let groupCount = {};           // channelId -> 同组源数
 let grpShowAll = false;
@@ -1124,6 +1136,30 @@ async function saveEdit() {
 async function loadConfig() {
   const c = await API.config();
   document.getElementById('cfg_refreshIntervalMin').value = c.refreshIntervalMin;
+  const pe = document.getElementById('cfg_port');
+  if (pe) pe.value = c.port || '';
+  try {
+    const s = await API.status();
+    const d = document.getElementById('port_default');
+    if (d) d.textContent = s.defaultPort || s.port || '34500';
+    const st = document.getElementById('port_status');
+    if (st) st.textContent = '当前监听端口：' + (s.port || '?') + (s.defaultPort && s.port !== s.defaultPort ? '（已自定义，安装端口 ' + s.defaultPort + '）' : '（安装默认）');
+  } catch (e) {}
+}
+
+async function savePort() {
+  const el = document.getElementById('cfg_port');
+  const np = parseInt(el.value, 10);
+  if (!Number.isInteger(np) || np < 1024 || np > 65535) { alert('端口需在 1024~65535 之间'); return; }
+  if (!confirm('保存后立即切换到端口 ' + np + '，当前页面会断开，需要用 http://<NAS地址>:' + np + '/ 重新访问（电视订阅地址也要改）。确定继续？')) return;
+  try {
+    const r = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: np }) });
+    const j = await r.json();
+    if (!r.ok || j.error) { alert(j.error || '保存失败'); return; }
+    const host = location.hostname;
+    document.getElementById('port_status').textContent = '已切换到端口 ' + np + '，正在跳转 http://' + host + ':' + np + '/ …';
+    setTimeout(() => { location.href = location.protocol + '//' + host + ':' + np + '/'; }, 900);
+  } catch (e) { alert('请求失败：' + e.message); }
 }
 async function saveConfig() {
   const body = {

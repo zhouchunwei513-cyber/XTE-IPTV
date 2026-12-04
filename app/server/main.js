@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.6';
+const APP_VERSION = '5.2.7';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -89,7 +89,8 @@ let migrationNote = '';
   }
 })();
 
-const PORT = parseInt(
+// 安装时由 fnOS 注入的端口（manifest service_port / TRIM_SERVICE_PORT），作为默认值
+const ENV_PORT = parseInt(
   process.env.TRIM_SERVICE_PORT ||
   process.env.FPK_SERVICE_PORT ||
   process.env.DEPLOY_RUN_PORT ||
@@ -97,6 +98,8 @@ const PORT = parseInt(
   '34500',
   10
 );
+// 运行端口：可在「设置 → 服务端口」自定义，config.port 优先；改端口会热切换监听
+let PORT = ENV_PORT;
 
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const CHANNELS_FILE = path.join(DATA_DIR, 'channels.json');
@@ -154,9 +157,9 @@ const DEFAULT_CONFIG = {
   memDiagIntervalMs: 300000,      // 内存诊断日志周期(ms)，空闲时也会记录一次
   // 多线路播放列表（对标 xTeVe，PC 客户端依赖）：
   // 内网 IPv4 默认启用（host 留空自动用本机 LAN IP）；IPv6 DDNS / FRP 中转默认关闭
-  lineInner: { enabled: true, host: '', port: PORT },
-  lineIpv6: { enabled: false, host: '', port: PORT },
-  lineFrp: { enabled: false, host: '', port: PORT },
+  lineInner: { enabled: true, host: '', port: ENV_PORT },
+  lineIpv6: { enabled: false, host: '', port: ENV_PORT },
+  lineFrp: { enabled: false, host: '', port: ENV_PORT },
   mergeLines: false,              // 是否生成三线路合并列表 /m3u/all.m3u8
   // 访问鉴权（v5.2.6 起默认开启 —— 飞牛商店审核要求：不得默认匿名可读直播源/配置/播放列表）
   //   - 管理界面 + /api/* 必须登录；首次启动强制设置管理员账号（未设置前除认证接口外全部拒绝）
@@ -189,6 +192,23 @@ normalizeConfigLines(config);
 // v5.2.6：首次生成的播放访问令牌要落盘，重启后老地址才不会失效
 try { saveJson(CONFIG_FILE, config); } catch (e) { console.log('[config] 写入失败 ' + e.message); }
 if (!config.activeWindowMs || config.activeWindowMs < 45000) config.activeWindowMs = 45000;
+// 线路端口跟随：只改「原本等于安装端口/旧监听端口」的线路，用户显式配置的其它端口保持不动
+function followLinePorts(candidates, toPort) {
+  for (const k of ['lineInner', 'lineIpv6', 'lineFrp']) {
+    const ln = config[k];
+    if (ln && candidates.includes(parseInt(ln.port, 10))) ln.port = toPort;
+  }
+}
+
+// 自定义服务端口（v5.2.7）：config.port 优先于安装端口；线路里沿用安装端口的自动跟随
+if (Number.isInteger(config.port) && config.port >= 1 && config.port <= 65535) {
+  if (config.port !== ENV_PORT) {
+    PORT = config.port;
+    followLinePorts([ENV_PORT], PORT);
+  }
+} else if (config.port !== undefined) {
+  delete config.port;
+}
 if (!config.sessionTtlMs || config.sessionTtlMs < 90000) config.sessionTtlMs = 90000;
 
 // 内存日志缓冲
@@ -3091,6 +3111,8 @@ async function handleApi(req, res, parsed) {
     return sendJson(res, 200, {
       version: APP_VERSION,
       mode: 'smart',
+      port: PORT,
+      defaultPort: ENV_PORT,
       authEnabled: !!config.authEnabled,
       playAuth: { mode: playAuthRequired() ? 'token' : 'off', token: config.playToken || '' },
       channelCount: channels.length,
@@ -3223,9 +3245,25 @@ async function handleApi(req, res, parsed) {
     if (body.lineIpv6) config.lineIpv6 = normalizeLine(body.lineIpv6);
     if (body.lineFrp) config.lineFrp = normalizeLine(body.lineFrp, { optionalPort: true });
     if (body.mergeLines !== undefined) config.mergeLines = body.mergeLines === true;
+    // 自定义服务端口（v5.2.7）：保存后热切换监听，无需重装/重启应用
+    let portChange = null;
+    if (body.port !== undefined && body.port !== '' && body.port !== null) {
+      const np = parseInt(body.port, 10);
+      if (!Number.isInteger(np) || np < 1024 || np > 65535) {
+        return sendJson(res, 400, { error: '端口需在 1024~65535 之间（1024 以下需要 root 权限）' });
+      }
+      if (np !== PORT) portChange = np;
+    }
+    if (portChange) config.port = portChange;
     persistConfig();
     scheduleAutoRefresh();
-    log('info', '配置更新', { mergeLines: config.mergeLines });
+    log('info', '配置更新', { mergeLines: config.mergeLines, port: PORT });
+    if (portChange) {
+      // 先回响应，再切端口（避免把当前这次请求掐断）
+      sendJson(res, 200, Object.assign({}, config, { port: portChange, portChanging: true }));
+      setTimeout(() => switchPort(portChange), 300);
+      return;
+    }
     return sendJson(res, 200, config);
   }
 
@@ -4028,6 +4066,39 @@ const server = http.createServer(async (req, res) => {
 server.on('clientError', (err, socket) => {
   try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
 });
+
+// v5.2.7：热切换服务端口。失败（端口被占用等）自动切回旧端口并把 config.port 还原，
+// 保证「改错端口也能从旧地址进后台」。
+function switchPort(nextPort) {
+  const prevPort = PORT;
+  if (nextPort === prevPort) return;
+  const revert = (reason) => {
+    log('error', '切换服务端口失败，已回滚', { to: nextPort, from: prevPort, reason });
+    delete config.port;
+    persistConfig();
+    try { server.listen(prevPort, BIND_HOST); } catch (e) { log('error', '回滚旧端口失败', { err: e.message }); }
+  };
+  const onListenError = (e) => {
+    server.removeListener('error', onListenError);
+    revert(e && e.message ? e.message : 'listen error');
+  };
+  server.once('error', onListenError);
+  try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections(); } catch (e) { /* ignore */ }
+  server.close(() => {
+    try {
+      server.listen(nextPort, BIND_HOST, () => {
+        server.removeListener('error', onListenError);
+        PORT = nextPort;
+        followLinePorts([prevPort, ENV_PORT], nextPort);
+        persistConfig();
+        log('info', '服务端口已切换', { from: prevPort, to: nextPort });
+      });
+    } catch (e) {
+      server.removeListener('error', onListenError);
+      revert(e.message);
+    }
+  });
+}
 
 // 双栈监听：绑定 '::' 在 Linux 默认 net.ipv6.bindv6only=0 下同时接受 IPv4 与 IPv6，
 // 修复 v4.1 之前只监听 0.0.0.0 导致 IPv6/FRP(v6) 链路无法连接的问题。

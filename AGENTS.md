@@ -1,8 +1,26 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.6
+# XTE-IPTV 直播代理 (FPK) v5.2.7
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.6（当前）：访问鉴权（商店审核要求）**
+- **v5.2.7（当前）：服务端口可自定义（热切换）**
+  - **需求**：用户「加入自定义端口」。
+  - **① 端口来源**：`ENV_PORT`（`TRIM_SERVICE_PORT`/`FPK_SERVICE_PORT`/`DEPLOY_RUN_PORT`/`PORT`，默认 34500）是安装端口；
+    `let PORT` 是运行端口，启动时若 `config.port` 合法（1~65535，UI 限 1024~65535）则覆盖。**`PORT` 不能再用 `const`**，
+    否则切端口要整体重启。
+  - **② 线路跟进** `followLinePorts(candidates, toPort)`：只改端口「原本等于安装端口/旧监听端口」的线路，
+    用户显式设过的其它端口不动。否则播放列表仍指向旧端口，电视直接播不了。
+  - **③ 热切换** `switchPort(nextPort)`：`closeAllConnections()` → `server.close()` → `listen(nextPort)`；
+    失败（`EADDRINUSE`/权限）→ 删除 `config.port` + 回滚 `listen(prevPort)` + error 日志「切换服务端口失败，已回滚」。
+    **必须保留回滚**，否则用户填错端口就再也进不去后台。
+  - **④ 接口**：`POST /api/config {port}`（先 `sendJson` 再 `setTimeout(switchPort, 300)`，否则会把当前请求掐断）；
+    `GET /api/status` 增 `port`/`defaultPort`；`GET /api/config` 直接含 `port`。
+  - **⑤ 前端**：设置页「服务端口」面板（当前/安装端口提示、输入框、二次确认、成功后自动跳新地址）。
+  - **⑥ 已知限制**：`app/ui/config` 的桌面快捷方式端口是打包时写死的 34500，改端口后桌面图标仍指向旧端口，
+    需用 `http://<NAS>:新端口/` 访问（README 已注明）。
+  - **⑦ 实测**：34516→34517 新端口 200/旧端口关闭/线路端口跟随；占用 34599 切换 → 回滚且原端口 200；
+    重启后仍用自定义端口；775 频道实例切 34518 后列表地址与 ffprobe（h264 1080p+aac）正常。
+
+- **v5.2.6（上一版）：访问鉴权（商店审核要求）**
   - **背景**：飞牛商店审核驳回「Web 管理台默认未开启登录，监听 0.0.0.0:34500，可匿名读取直播源、频道与配置，
     并获取播放列表。请补充访问鉴权」。**不要再把默认值改回 `authEnabled:false` / `playAuth:'off'`**，
     否则会再次被驳回。

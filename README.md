@@ -2,7 +2,20 @@
 
 > 飞牛 NAS（fnOS）上的 IPTV 直播源统一管理与智能代理。标准 HLS 输出，**无转码、零第三方依赖**，手机 / 平板 / 电视 / 电脑全终端直接看。
 
-[![version](https://img.shields.io/badge/version-5.2.6-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
+[![version](https://img.shields.io/badge/version-5.2.7-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
+
+## v5.2.7 更新（服务端口可自定义 + 热切换）
+
+| 能力 | 说明 |
+|---|---|
+| 自定义端口 | 设置 → 服务端口，可填 1024~65535 的任意端口（默认用安装端口 34500） |
+| 保存即生效 | 保存后服务端立刻切换监听，**不用重启应用、不用重装** |
+| 失败回滚 | 新端口被占用/无权限时自动切回原端口，并把配置还原（不会把自己锁在门外） |
+| 线路跟随 | 内网/IPv6/FRP 线路里「沿用默认端口」的会自动改成新端口，播放地址同步更新 |
+| 地址同步 | 仪表盘播放地址按当前端口生成；切换后电视里的订阅地址换成新端口即可 |
+
+> 提示：飞牛桌面图标的快捷方式固定指向安装端口（34500）。如果你把端口改成别的值，桌面图标仍会打开旧端口，
+> 需要用 `http://<NAS地址>:新端口/` 访问后台（可在桌面自建快捷方式）。
 
 ## v5.2.6 更新（访问鉴权：默认强制设密码 + 播放地址令牌）
 
