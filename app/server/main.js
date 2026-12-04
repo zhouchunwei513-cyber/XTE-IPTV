@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.7';
+const APP_VERSION = '5.2.8';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -3042,12 +3042,14 @@ async function handleApi(req, res, parsed) {
 
   // 当前认证状态（前端用来决定是否显示登录页）
   if (p === '/api/auth/status' && method === 'GET') {
+    // 令牌只发给已登录的浏览器；匿名请求只回 mode（商店审核要求：免鉴权接口不得泄露播放凭证）
+    const authed = isAuthenticated(req, parsed);
     return sendJson(res, 200, {
       authEnabled: !!config.authEnabled,
-      authenticated: isAuthenticated(req, parsed),
+      authenticated: authed,
       setupRequired: setupRequired(),
-      username: config.authUser || '',
-      playAuth: { mode: playAuthRequired() ? 'token' : 'off', token: config.playToken || '' },
+      username: authed ? (config.authUser || '') : '',
+      playAuth: { mode: playAuthRequired() ? 'token' : 'off', token: authed ? (config.playToken || '') : '' },
     });
   }
 

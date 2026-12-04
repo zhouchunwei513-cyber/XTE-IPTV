@@ -1,8 +1,15 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.7
+# XTE-IPTV 直播代理 (FPK) v5.2.8
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.7（当前）：服务端口可自定义（热切换）**
+- **v5.2.8（当前）：修复 `/api/auth/status` 匿名泄露播放令牌**
+  - **问题**：该接口为了免鉴权（前端判断是否需要登录）而公开，却把 `playAuth.token` 一起返回 →
+    能访问端口的人可直接拿令牌绕过播放鉴权。审核视角等同于「免鉴权接口泄露凭证」。
+  - **修复**：`token`/`username` 仅在已登录时返回，匿名只回 `{authEnabled, authenticated, setupRequired, playAuth:{mode}}`。
+    **新增免鉴权接口时，任何凭证字段都必须按 `isAuthenticated()` 收敛。**
+  - 实测：匿名 token 为空、登录后完整；`?k=` 播放链路无回归。
+
+- **v5.2.7（上一版）：服务端口可自定义（热切换）**
   - **需求**：用户「加入自定义端口」。
   - **① 端口来源**：`ENV_PORT`（`TRIM_SERVICE_PORT`/`FPK_SERVICE_PORT`/`DEPLOY_RUN_PORT`/`PORT`，默认 34500）是安装端口；
     `let PORT` 是运行端口，启动时若 `config.port` 合法（1~65535，UI 限 1024~65535）则覆盖。**`PORT` 不能再用 `const`**，

@@ -1,3 +1,13 @@
+## v5.2.8 (2026-12-04) — 修复：`/api/auth/status` 匿名泄露播放令牌
+
+- **问题**：`GET /api/auth/status` 是免鉴权接口（供前端判断是否需要登录），但它返回了 `playAuth.token`——
+  任何能访问 34500 的人（含公网扫描器）都能直接拿到播放令牌，从而绕过播放鉴权抓取全部频道地址。
+  这与商店审核要求的「免鉴权接口不得泄露凭证」冲突。
+- **修复**：仅当请求已登录时返回 `token` 与 `username`，匿名请求只回 `{authEnabled, authenticated, setupRequired, playAuth:{mode}}`。
+  前端「设置 → 播放地址鉴权」面板在已登录状态下读取，功能不变。
+- **实测**：匿名 `{"playAuth":{"mode":"token","token":""}}`；登录后返回完整令牌；`/m3u/inner.m3u8?k=<令牌>` 仍 200。
+- 配套：`DS1/fnos-live/XTE-AUTH-HANDOVER.md`（给 PC 客户端会话的鉴权接入交接文档）。
+
 ## v5.2.7 (2026-12-04) — 服务端口可自定义 + 热切换
 
 用户需求：「加入自定义端口」。
