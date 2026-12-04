@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XTE-IPTV 直播代理 v5.2.5</title>
+<title>XTE-IPTV 直播代理 v5.2.6</title>
 <style>
   :root{
     --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --border:#2a323d;
@@ -123,7 +123,7 @@
 <body>
 <div class="app">
   <aside class="side">
-    <div class="logo">XTE-IPTV<small>直播代理 v5.2.5</small></div>
+    <div class="logo">XTE-IPTV<small>直播代理 v5.2.6</small></div>
     <nav class="nav">
       <a data-tab="dash" class="active">仪表盘</a>
       <a data-tab="sources">源管理</a>
@@ -131,7 +131,7 @@
       <a data-tab="settings">系统设置</a>
       <a data-tab="logs">运行日志</a>
     </nav>
-    <div class="ver" id="ver">v5.2.5</div>
+    <div class="ver" id="ver">v5.2.6</div>
   </aside>
 
   <main class="main">
@@ -297,7 +297,7 @@
 
       <div class="panel" style="margin-top:18px">
         <h2>管理访问认证</h2>
-        <p class="desc">设置用户名/密码后，打开管理后台需先登录；<strong>播放流（电视/播放器订阅的 M3U）不受影响</strong>，保证所有终端能看。</p>
+        <p class="desc">打开管理后台必须登录（默认已开启）。播放地址的访问控制在下方「播放地址鉴权」中单独设置。</p>
         <div class="settings-grid">
           <div class="field"><label>管理用户名</label><input type="text" id="auth_user" placeholder="如 admin"></div>
           <div class="field"><label id="auth_pw_label">新密码（≥4 位）</label><input type="password" id="auth_pass" placeholder="设置新密码"></div>
@@ -308,6 +308,21 @@
           <button class="ghost" id="auth_disable_btn" style="display:none" onclick="disableAuth()">关闭认证</button>
         </div>
         <p class="desc" id="auth_status" style="margin-top:10px"></p>
+      </div>
+
+      <div class="panel" style="margin-top:18px">
+        <h2>播放地址鉴权</h2>
+        <p class="desc">开启后，播放列表与分片地址必须带访问令牌（<code>?k=...</code>）或管理员账号（HTTP Basic），否则返回 401，
+          防止局域网/公网内他人直接拿走你的直播源。开启后请把首页「播放地址」里带令牌的新地址重新填入电视/播放器。</p>
+        <div class="settings-grid">
+          <div class="field"><label>访问令牌（自动生成，可重置）</label><input type="text" id="play_token" readonly></div>
+        </div>
+        <div style="margin-top:16px;display:flex;gap:10px">
+          <button onclick="setPlayAuth('token')">开启鉴权</button>
+          <button class="ghost" onclick="setPlayAuth('off')">关闭鉴权</button>
+          <button class="ghost" onclick="regenPlayToken()">重置令牌</button>
+        </div>
+        <p class="desc" id="play_auth_status" style="margin-top:10px"></p>
       </div>
     </section>
 
@@ -402,7 +417,7 @@ document.querySelectorAll('.nav a').forEach(a => {
     if (a.dataset.tab === 'dash') loadDash();
     if (a.dataset.tab === 'sources') loadSources();
     if (a.dataset.tab === 'channels') loadChannels();
-    if (a.dataset.tab === 'settings') { loadConfig(); loadAuthStatus(); }
+    if (a.dataset.tab === 'settings') { loadConfig(); loadAuthStatus(); loadPlayAuthPanel(); }
     if (a.dataset.tab === 'logs') loadLogs();
   };
 });
@@ -496,7 +511,7 @@ function renderLineUrls() {
   const b = computeLineBases();
   const put = (key, url) => {
     const el = document.getElementById('addr' + key).querySelector('.addr-url');
-    if (url) { el.textContent = url + '/m3u/' + key.toLowerCase() + '.m3u8'; el.classList.remove('empty'); el.dataset.url = el.textContent; }
+    if (url) { el.textContent = withPlayKeyFE(url + '/m3u/' + key.toLowerCase() + '.m3u8'); el.classList.remove('empty'); el.dataset.url = el.textContent; }
     else { el.textContent = '（未启用或未配置）'; el.classList.add('empty'); el.dataset.url = ''; }
   };
   put('Inner', b.inner);
@@ -504,7 +519,7 @@ function renderLineUrls() {
   put('Frp', b.frp);
   if (b.merge && (b.inner || b.ipv6 || b.frp)) {
     const el = document.getElementById('addrAll').querySelector('.addr-url');
-    el.textContent = location.origin + '/m3u/all.m3u8'; el.classList.remove('empty'); el.dataset.url = el.textContent;
+    el.textContent = withPlayKeyFE(location.origin + '/m3u/all.m3u8'); el.classList.remove('empty'); el.dataset.url = el.textContent;
   } else {
     const el = document.getElementById('addrAll').querySelector('.addr-url');
     el.textContent = '（未启用合并）'; el.classList.add('empty'); el.dataset.url = '';
@@ -519,6 +534,12 @@ function renderLineUrls() {
   });
 
 let _playUrlsLoaded = false;
+// v5.2.6 播放地址访问令牌：开启后所有播放地址都要带 ?k=
+let PLAY_KEY = '';
+function withPlayKeyFE(u) {
+  if (!PLAY_KEY || !u) return u;
+  return u + (u.indexOf('?') >= 0 ? '&' : '?') + 'k=' + encodeURIComponent(PLAY_KEY);
+}
 async function loadPlayUrls() {
   // 首次用后端真实配置填充输入框，之后由前端实时联动
   if (_playUrlsLoaded) { renderLineUrls(); return; }
@@ -581,6 +602,7 @@ function downloadAddr(btn) {
 // dashboard
 async function loadDash() {
   const s = await API.status();
+  PLAY_KEY = (s.playAuth && s.playAuth.mode === 'token') ? s.playAuth.token : '';
   document.getElementById('ver').textContent = 'v' + s.version;
   document.getElementById('cards').innerHTML = `
     <div class="card"><div class="k">播放引擎</div><div class="v"><span class="badge cache">智能缓冲</span></div>
@@ -799,7 +821,7 @@ function renderQualitySummary() {
     '：<b>优秀 ' + (qualityStats.ok || 0) + '</b> · 一般 ' + (qualityStats.fairCount || 0) +
     ' · <b style="color:var(--err)">失效 ' + (qualityStats.badCount || 0) + '</b>';
 }
-// ---- 多源优选（v5.2.5）----
+// ---- 多源优选（v5.2.6）----
 let groupData = null;
 let groupCount = {};           // channelId -> 同组源数
 let grpShowAll = false;
@@ -1132,6 +1154,42 @@ async function loadAuthStatus() {
       dbtn.style.display = 'none';
     }
   } catch (e) {}
+}
+async function loadPlayAuthPanel() {
+  try {
+    const st = await fetch('/api/auth/status').then(r => r.json());
+    const t = document.getElementById('play_token');
+    if (!t || !st.playAuth) return;
+    t.value = st.playAuth.token || '';
+    PLAY_KEY = st.playAuth.mode === 'token' ? st.playAuth.token : '';
+    const on = st.playAuth.mode === 'token';
+    const el = document.getElementById('play_auth_status');
+    el.textContent = on
+      ? '当前状态：已开启（播放地址必须带令牌，或使用管理员账号 HTTP Basic）'
+      : '当前状态：未开启（任何人拿到播放地址即可播放）';
+    el.style.color = on ? '#34d399' : '#f59e0b';
+    renderLineUrls();
+  } catch (e) {}
+}
+async function postPlayAuth(action) {
+  const r = await fetch('/api/auth/play', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }),
+  });
+  const j = await r.json();
+  if (!j.ok) { alert(j.error || '操作失败'); return null; }
+  await loadPlayAuthPanel();
+  return j.playAuth;
+}
+async function setPlayAuth(mode) {
+  if (mode === 'token' && !confirm('开启后旧播放地址（不带令牌）会立即失效，需要在电视/播放器里换用新地址。确定开启？')) return;
+  if (mode === 'off' && !confirm('关闭后任何人只要能访问本机端口即可读取频道与播放列表。确定关闭？')) return;
+  const r = await postPlayAuth(mode === 'token' ? 'on' : 'off');
+  if (r) alert(mode === 'token' ? '已开启播放地址鉴权，请到仪表盘复制带令牌的新地址' : '已关闭播放地址鉴权');
+}
+async function regenPlayToken() {
+  if (!confirm('重置后所有旧播放地址立即失效，需要用新地址重新订阅。确定重置？')) return;
+  const r = await postPlayAuth('regen');
+  if (r) alert('令牌已重置，请到仪表盘复制新地址');
 }
 async function saveAuth() {
   const username = document.getElementById('auth_user').value.trim();

@@ -2,7 +2,20 @@
 
 > 飞牛 NAS（fnOS）上的 IPTV 直播源统一管理与智能代理。标准 HLS 输出，**无转码、零第三方依赖**，手机 / 平板 / 电视 / 电脑全终端直接看。
 
-[![version](https://img.shields.io/badge/version-5.2.5-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
+[![version](https://img.shields.io/badge/version-5.2.6-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
+
+## v5.2.6 更新（访问鉴权：默认强制设密码 + 播放地址令牌）
+
+飞牛商店审核反馈：「Web 管理台默认未开启登录，监听 0.0.0.0:34500，可匿名读取直播源、频道与配置，并获取播放列表。请补充访问鉴权。」
+本版把这层补上，且不牺牲电视端的可播性：
+
+| 能力 | 说明 |
+|---|---|
+| **首次强制初始化** | 全新安装打开管理页先要求设置管理员用户名与密码（≥6 位），未设置前除认证接口外一切请求被拒；播放地址返回 `503` 并提示先初始化 |
+| **管理后台必须登录** | 后台页面、`/api/*` 全部要求登录会话（Cookie `xte_token`，HttpOnly，7 天）；登录失败同 IP 60 秒内 5 次即拒绝（429），防暴力破解 |
+| **播放地址令牌** | 播放列表与分片地址带 `?k=<访问令牌>`，令牌首次启动随机生成、可在设置里重置；不带令牌返回 `401`，防止他人随手拿走你的源 |
+| **三种合法身份** | ①地址里的 `k` 令牌 ②管理会话（浏览器已登录） ③HTTP Basic（`http://用户:密码@NAS:34500/...`，兼容各类播放器） |
+| **老用户不被打断** | 从 5.2.5 及更早升级时，播放鉴权首启保持「关闭」（已有电视订阅地址继续可用），后台有开关可一键改为令牌模式 |
 
 ## v5.2.5 更新（应用改名为 xte-iptv + 全新图标，准备上架商店）
 

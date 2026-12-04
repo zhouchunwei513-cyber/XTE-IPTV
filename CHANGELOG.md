@@ -1,3 +1,29 @@
+## v5.2.6 (2026-12-04) — 访问鉴权（商店审核要求）
+
+### 背景
+飞牛商店审核不通过：「Web 管理台默认未开启登录，监听公网 0.0.0.0:34500，可匿名读取直播源、
+频道与配置，并获取播放列表。请补充访问鉴权。」
+
+### 后端
+- `DEFAULT_CONFIG`：`authEnabled` 默认 `true`；新增 `playAuth`（`'token' | 'off'`）与
+  `playToken`（首启 `crypto.randomBytes(12).toString('hex')` 自动生成并落盘）。
+- 首次初始化：`setupRequired()` = 未设置 `authPassHash`。此时
+  `/` 返回初始化页（设置用户名 + 密码，≥6 位，两次输入），`/api/*` 除
+  `login/status/setup` 外一律 `401 {setupRequired:true}`，
+  播放链路返回 `503`（仅当频道数为 0 的全新安装，避免打断老用户正在用的电视订阅）。
+- 管理登录加固：同一 IP 60 秒内失败 5 次 → `429`（`LOGIN_FAILS`）。
+- 播放链路鉴权：`checkPlayAccess()` 接受 `?k=<playToken>`、已登录会话、HTTP Basic 三种身份；
+  未通过返回 `401` + `WWW-Authenticate: Basic`（播放器可弹账号密码）。
+- URL 生成统一走 `withPlayKey()`：`channelPlayUrl()`（/play、渐进式 /proxy/ts）、
+  `rewriteMediaPlaylist().rewriteUri()`（分片/子清单/KEY/MAP/MEDIA）、多源优选 302 跳转地址。
+- 新接口 `POST /api/auth/play {action:'on'|'off'|'regen'}`；`GET /api/auth/status` 与
+  `/api/status` 返回 `playAuth:{mode,token}`、`setupRequired`、`username`。
+- 升级兼容：若 `config.json` 里没有 `playAuth` 字段（≤5.2.5），首启置为 `'off'` 并写日志提示。
+
+### 前端
+- 设置页新增「播放地址鉴权」面板：令牌展示、开启/关闭、重置令牌（均二次确认）。
+- 仪表盘播放地址自动带上令牌；「管理访问认证」文案改为不再声称「播放流不受影响」。
+
 ## v5.2.5 (2026-12-03) — 包名改为 xte-iptv + 全新图标（上架飞牛商店准备）
 
 ### 变更

@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.5';
+const APP_VERSION = '5.2.6';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -158,23 +158,36 @@ const DEFAULT_CONFIG = {
   lineIpv6: { enabled: false, host: '', port: PORT },
   lineFrp: { enabled: false, host: '', port: PORT },
   mergeLines: false,              // 是否生成三线路合并列表 /m3u/all.m3u8
-  // v5.1 管理后台用户名/密码认证：
-  //   - 管理界面(www/index.html) 与 /api/* 需登录（会话 token）
-  //   - 播放流 /m3u /play /proxy 保持放行（电视/播放器订阅 M3U 无法输密码），保障所有终端能看
-  //   - 默认不启用（authEnabled=false）；用户在登录/设置里设用户名密码后开启
-  authEnabled: false,
+  // 访问鉴权（v5.2.6 起默认开启 —— 飞牛商店审核要求：不得默认匿名可读直播源/配置/播放列表）
+  //   - 管理界面 + /api/* 必须登录；首次启动强制设置管理员账号（未设置前除认证接口外全部拒绝）
+  //   - 播放链路 /m3u /play /proxy 默认要求带访问令牌 ?k=<playToken>（电视/播放器订阅用）
+  //   - 老用户从 5.2.5 及更早升级时 playAuth 首启为 'off'，避免已填好的电视订阅突然失效，
+  //     界面上有开关可随时改为 'token'
+  authEnabled: true,
   authUser: '',
-  authPassHash: '',               // sha256(username:password)，不明文存储密码
+  authPassHash: '',               // sha256(username:password:salt)，不明文存储密码
   authPassSalt: 'xte-fpk',
+  playAuth: 'token',              // 'token' = 播放地址必须带 k=<playToken>；'off' = 匿名可播
+  playToken: '',                  // 首启自动生成的随机令牌
 };
 
-let config = loadJson(CONFIG_FILE, DEFAULT_CONFIG);
-config = Object.assign({}, DEFAULT_CONFIG, config);
+const RAW_CONFIG = loadJson(CONFIG_FILE, null);
+let config = Object.assign({}, DEFAULT_CONFIG, RAW_CONFIG || {});
+let playAuthUpgraded = false;
+if (RAW_CONFIG && typeof RAW_CONFIG.playAuth !== 'string') {
+  // 从 5.2.5 及更早版本升级：用户电视/播放器里填的是不带令牌的老地址，
+  // 直接切成 token 模式会让所有终端瞬间失效。首次升级保持匿名可播，界面提示可开启。
+  config.playAuth = 'off';
+  playAuthUpgraded = true;
+}
+if (!config.playToken) config.playToken = crypto.randomBytes(12).toString('hex');
 normalizeConfigLines(config);
 
 // v5.0.2 关键迁移：activeWindowMs / sessionTtlMs 在 v4.1.3~v5.0.1 曾被缩短到 20s/30s，
 // 会让电视/平板/手机（缓冲 30~60s 后才发下一个请求）的会话被误回收。即使旧配置文件里
 // 持久化了这两个过小的值，也强制抬到 v4.1.2 的安全下限，保证非 PC 终端能看。
+// v5.2.6：首次生成的播放访问令牌要落盘，重启后老地址才不会失效
+try { saveJson(CONFIG_FILE, config); } catch (e) { console.log('[config] 写入失败 ' + e.message); }
 if (!config.activeWindowMs || config.activeWindowMs < 45000) config.activeWindowMs = 45000;
 if (!config.sessionTtlMs || config.sessionTtlMs < 90000) config.sessionTtlMs = 90000;
 
@@ -408,6 +421,73 @@ function isAuthenticated(req, parsed) {
 }
 
 // ---------------------------------------------------------------------------
+// v5.2.6 播放链路鉴权
+//   商店审核要求「不得默认匿名读取直播源/频道/配置并获取播放列表」。
+//   做法：① 管理后台与 /api/* 必须登录，且首次启动强制设置管理员账号；
+//        ② 播放列表/分片地址带一次性生成、可随时重置的访问令牌 ?k=<playToken>；
+//        ③ 同时接受 HTTP Basic（管理员账号）与已登录会话，方便各类播放器；
+//        ④ 老用户升级默认 'off'，不打断已经在用的电视订阅。
+// ---------------------------------------------------------------------------
+function setupRequired() { return !config.authPassHash; }
+function playAuthRequired() { return config.playAuth !== 'off'; }
+// 给播放地址追加访问令牌（已含 ? 的用 & 连接；未开启鉴权时原样返回）
+function withPlayKey(u) {
+  if (!playAuthRequired() || !config.playToken) return u;
+  const s = String(u || '');
+  if (!s || s.indexOf('k=') >= 0) return s;
+  return s + (s.indexOf('?') >= 0 ? '&' : '?') + 'k=' + encodeURIComponent(config.playToken);
+}
+// 解析 Authorization: Basic base64(user:pass)
+function basicAuthCred(req) {
+  const auth = String(req.headers['authorization'] || '');
+  const m = /^\s*Basic\s+(\S+)/i.exec(auth);
+  if (!m) return null;
+  try {
+    const raw = Buffer.from(m[1], 'base64').toString('utf8');
+    const i = raw.indexOf(':');
+    if (i < 0) return null;
+    return { user: raw.slice(0, i), pass: raw.slice(i + 1) };
+  } catch (e) { return null; }
+}
+function checkPlayAccess(req, parsed) {
+  if (!playAuthRequired()) return true;
+  const q = (parsed && parsed.query) || {};
+  if (q.k && config.playToken && String(q.k) === String(config.playToken)) return true;
+  if (validSession(getRequestToken(req, parsed))) return true;   // 浏览器已登录后台
+  const cred = basicAuthCred(req);
+  if (cred && config.authPassHash && cred.user === config.authUser &&
+      hashPass(cred.user, cred.pass) === config.authPassHash) return true;
+  return false;
+}
+// 播放请求未通过鉴权：401 + WWW-Authenticate，让播放器自己弹账号密码输入框
+function sendPlayDenied(req, res) {
+  const q = (req.headers.host || '') ? '?k=<访问令牌>' : '';
+  res.writeHead(401, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'WWW-Authenticate': 'Basic realm="XTE-IPTV", charset="UTF-8"',
+    'Cache-Control': 'no-cache',
+    'Access-Control-Allow-Origin': '*',
+  });
+  res.end('# XTE-IPTV: 访问需要授权\n' +
+    '# 方式一：在播放地址后加访问令牌（登录后台首页可复制完整地址）\n' +
+    '#   例如 http://<NAS地址>:' + PORT + '/m3u/inner.m3u8' + q + '\n' +
+    '# 方式二：用管理员账号做 HTTP Basic 认证（多数播放器支持 http://用户:密码@NAS:端口/m3u/inner.m3u8）\n');
+}
+// 登录暴力破解限速：同一 IP 60s 内失败 5 次即暂时拒绝
+const LOGIN_FAILS = new Map();
+function loginBlocked(ip) {
+  const rec = LOGIN_FAILS.get(ip);
+  if (!rec) return false;
+  if (Date.now() - rec.at > 60000) { LOGIN_FAILS.delete(ip); return false; }
+  return rec.n >= 5;
+}
+function noteLoginFail(ip) {
+  const rec = LOGIN_FAILS.get(ip);
+  if (!rec || Date.now() - rec.at > 60000) LOGIN_FAILS.set(ip, { n: 1, at: Date.now() });
+  else { rec.n++; rec.at = Date.now(); }
+}
+
+// ---------------------------------------------------------------------------
 // 多线路网络工具
 // ---------------------------------------------------------------------------
 // 探测本机 LAN IP（用于「内网线路」未显式填 host 时生成对外地址）。
@@ -562,11 +642,11 @@ function progressiveExt(u) {
 // 注：两处路径都以合法扩展名结尾，兼容 ffmpeg 系播放器的扩展名检查。
 function channelPlayUrl(base, ch, line) {
   if (isProgressiveMedia(ch.url)) {
-    return base + '/proxy/ts/' + encodeURIComponent(ch.id) + progressiveExt(ch.url) +
-      '?url=' + encodeURIComponent(ch.url) + (line ? '&line=' + encodeURIComponent(line) : '');
+    return withPlayKey(base + '/proxy/ts/' + encodeURIComponent(ch.id) + progressiveExt(ch.url) +
+      '?url=' + encodeURIComponent(ch.url) + (line ? '&line=' + encodeURIComponent(line) : ''));
   }
-  return base + '/play/' + encodeURIComponent(ch.id) + '.m3u8' +
-    (line ? '?line=' + encodeURIComponent(line) : '');
+  return withPlayKey(base + '/play/' + encodeURIComponent(ch.id) + '.m3u8' +
+    (line ? '?line=' + encodeURIComponent(line) : ''));
 }
 
 // 单线路播放列表：每频道一个播放地址（HLS 走 /play，渐进式媒体走 /proxy/ts）
@@ -1079,13 +1159,14 @@ function rewriteMediaPlaylist(raw, proxyBase, sid, badKeys, baseUrl, line) {
     const abs = baseUrl ? absUrl(u, baseUrl) : u;
     const isNested = /\.m3u8?(\?|$)/i.test(abs);
     const suffix = (isNested ? '' : sidParam) + lineParam;
+    // v5.2.6：分片/子清单地址同样要带访问令牌，否则播放器取片会被 401 拦下
     if (isNested) {
-      return proxyBase + '/proxy/m3u8/' + encodeURIComponent(sid) + '.m3u8?url=' +
-        encodeURIComponent(abs) + suffix;
+      return withPlayKey(proxyBase + '/proxy/m3u8/' + encodeURIComponent(sid) + '.m3u8?url=' +
+        encodeURIComponent(abs) + suffix);
     }
     const ext = forcedExt || '.ts';
-    return proxyBase + '/proxy/ts/' + encodeURIComponent(sid) + ext + '?url=' +
-      encodeURIComponent(abs) + suffix;
+    return withPlayKey(proxyBase + '/proxy/ts/' + encodeURIComponent(sid) + ext + '?url=' +
+      encodeURIComponent(abs) + suffix);
   };
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
@@ -2649,7 +2730,7 @@ function redirectToGroupPeer(req, res, ch, line) {
   if (res.headersSent) return false;
   const tgt = groupRedirectTarget(ch);
   if (!tgt) return false;
-  const loc = '/play/' + encodeURIComponent(tgt.id) + '.m3u8?gsw=1' + (line ? '&line=' + encodeURIComponent(line) : '');
+  const loc = withPlayKey('/play/' + encodeURIComponent(tgt.id) + '.m3u8?gsw=1' + (line ? '&line=' + encodeURIComponent(line) : ''));
   log('info', '多源优选切换播放地址', { from: ch.id, to: tgt.id, name: tgt.name || '' });
   res.writeHead(302, { Location: loc, 'Cache-Control': 'no-cache, no-store', 'Access-Control-Allow-Origin': '*' });
   res.end();
@@ -2907,17 +2988,27 @@ async function handleApi(req, res, parsed) {
   // 登录：校验用户名密码，返回会话 token
   if (p === '/api/auth/login' && method === 'POST') {
     const body = JSON.parse(await readBody(req));
+    if (setupRequired()) {
+      return sendJson(res, 409, { ok: false, setupRequired: true, error: '首次使用请先设置管理员账号' });
+    }
+    const ip = clientIp(req);
+    if (loginBlocked(ip)) {
+      log('warn', '登录失败次数过多，已暂时拒绝', { ip });
+      return sendJson(res, 429, { ok: false, error: '尝试次数过多，请 1 分钟后再试' });
+    }
     // 未启用认证时直接放行
     if (!config.authEnabled) return sendJson(res, 200, { ok: true, token: createSession(), authEnabled: false });
     const user = String(body.username || '');
     const pass = String(body.password || '');
     if (user === config.authUser && hashPass(user, pass) === config.authPassHash) {
       const token = createSession();
+      LOGIN_FAILS.delete(ip);
       setAuthCookie(res, token);
-      log('info', '管理后台登录成功', { user, ip: clientIp(req) });
+      log('info', '管理后台登录成功', { user, ip });
       return sendJson(res, 200, { ok: true, token, authEnabled: true, username: user });
     }
-    log('warn', '管理后台登录失败', { user, ip: clientIp(req) });
+    noteLoginFail(ip);
+    log('warn', '管理后台登录失败', { user, ip });
     return sendJson(res, 401, { ok: false, error: '用户名或密码错误' });
   }
 
@@ -2931,17 +3022,24 @@ async function handleApi(req, res, parsed) {
 
   // 当前认证状态（前端用来决定是否显示登录页）
   if (p === '/api/auth/status' && method === 'GET') {
-    return sendJson(res, 200, { authEnabled: !!config.authEnabled, authenticated: isAuthenticated(req, parsed) });
+    return sendJson(res, 200, {
+      authEnabled: !!config.authEnabled,
+      authenticated: isAuthenticated(req, parsed),
+      setupRequired: setupRequired(),
+      username: config.authUser || '',
+      playAuth: { mode: playAuthRequired() ? 'token' : 'off', token: config.playToken || '' },
+    });
   }
 
   // 设置/修改用户名密码（需已登录，或未启用认证时用于首次设置）
   if (p === '/api/auth/setup' && method === 'POST') {
-    if (config.authEnabled && !isAuthenticated(req, parsed)) {
+    const firstTime = setupRequired();
+    if (!firstTime && !isAuthenticated(req, parsed)) {
       return sendJson(res, 401, { ok: false, error: '请先登录' });
     }
     const body = JSON.parse(await readBody(req));
-    // 已启用时必须提供旧密码
-    if (config.authEnabled) {
+    // 已有密码时必须提供旧密码
+    if (!firstTime) {
       if (hashPass(config.authUser, String(body.oldPassword || '')) !== config.authPassHash) {
         return sendJson(res, 403, { ok: false, error: '当前密码不正确' });
       }
@@ -2949,7 +3047,7 @@ async function handleApi(req, res, parsed) {
     const user = String(body.username || '').trim();
     const pass = String(body.password || '');
     if (!user || !pass) return sendJson(res, 400, { ok: false, error: '用户名和密码不能为空' });
-    if (pass.length < 4) return sendJson(res, 400, { ok: false, error: '密码至少 4 位' });
+    if (pass.length < 6) return sendJson(res, 400, { ok: false, error: '密码至少 6 位' });
     config.authUser = user;
     config.authPassHash = hashPass(user, pass);
     config.authEnabled = true;
@@ -2958,6 +3056,22 @@ async function handleApi(req, res, parsed) {
     setAuthCookie(res, token);
     log('info', '管理认证已设置', { user });
     return sendJson(res, 200, { ok: true, token, authEnabled: true, username: user });
+  }
+
+  // 播放地址鉴权：开启 / 关闭 / 重置令牌（需已登录）
+  if (p === '/api/auth/play' && method === 'POST') {
+    if (!isAuthenticated(req, parsed)) return sendJson(res, 401, { ok: false, error: '请先登录' });
+    const body = JSON.parse(await readBody(req));
+    const act = String(body.action || '');
+    if (act === 'on') config.playAuth = 'token';
+    else if (act === 'off') config.playAuth = 'off';
+    else if (act === 'regen') config.playToken = crypto.randomBytes(12).toString('hex');
+    else return sendJson(res, 400, { ok: false, error: '未知操作' });
+    persistConfig();
+    log('info', '播放地址鉴权已更新', { mode: config.playAuth, action: act });
+    return sendJson(res, 200, {
+      ok: true, playAuth: { mode: playAuthRequired() ? 'token' : 'off', token: config.playToken },
+    });
   }
 
   // 关闭认证（需已登录）
@@ -2977,6 +3091,8 @@ async function handleApi(req, res, parsed) {
     return sendJson(res, 200, {
       version: APP_VERSION,
       mode: 'smart',
+      authEnabled: !!config.authEnabled,
+      playAuth: { mode: playAuthRequired() ? 'token' : 'off', token: config.playToken || '' },
       channelCount: channels.length,
       sourceCount: sources.length,
       sessionCount: sessions.size,
@@ -3682,10 +3798,20 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-function serveLoginPage(req, res) {
+function serveAuthPage(req, res) {
+  const setup = setupRequired();
+  const title = setup ? 'XTE 初始化' : 'XTE 管理登录';
+  const intro = setup
+    ? '首次使用，请设置管理员用户名和密码。<br>设置后管理后台需登录，播放地址带访问令牌。'
+    : '请输入管理用户名和密码登录。'
+  const btn = setup ? '设 置 并 进 入' : '登 录';
+  const pass2 = setup
+    ? '<label>确认密码</label><input id="p2" type="password" autocomplete="new-password">'
+    : '';
+  const act = setup ? 'setup' : 'login';
   const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>XTE 管理登录</title>
+<title>${title}</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:"Microsoft YaHei",system-ui,sans-serif;background:linear-gradient(135deg,#0f172a,#1e293b);min-height:100vh;display:flex;align-items:center;justify-content:center;color:#e2e8f0}
@@ -3699,26 +3825,35 @@ button:hover{background:#2f6fe0}
 .err{color:#f87171;font-size:13px;margin-top:12px;min-height:18px;text-align:center}
 </style></head><body>
 <div class="box">
-  <h1>XTE 管理后台</h1>
-  <div class="tip">请输入管理用户名和密码登录。<br>播放流（电视/播放器订阅）不受影响。</div>
+  <h1>${title}</h1>
+  <div class="tip">${intro}</div>
   <label>用户名</label><input id="u" autocomplete="username">
-  <label>密码</label><input id="p" type="password" autocomplete="current-password">
-  <button onclick="login()">登 录</button>
+  <label>密码</label><input id="p" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}">
+  ${pass2}
+  <button onclick="submit()">${btn}</button>
   <div class="err" id="err"></div>
 </div>
 <script>
-async function login(){
+async function submit(){
   const u=document.getElementById('u').value.trim();
   const pw=document.getElementById('p').value;
   const err=document.getElementById('err'); err.textContent='';
+  if(!u){err.textContent='请填写用户名';return;}
+  if(pw.length<6){err.textContent='密码至少 6 位';return;}
+  const body={username:u,password:pw};
+  if('${act}'==='setup'){
+    const p2=document.getElementById('p2').value;
+    if(p2!==pw){err.textContent='两次输入的密码不一致';return;}
+  }
   try{
-    const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:pw})});
+    const r=await fetch('/api/auth/${act}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const j=await r.json();
     if(j.ok&&j.token){localStorage.setItem('xte_token',j.token);location.href='/';}
-    else err.textContent=j.error||'登录失败';
+    else err.textContent=j.error||'操作失败';
   }catch(e){err.textContent='连接失败：'+e;}
 }
-document.getElementById('p').addEventListener('keydown',e=>{if(e.key==='Enter')login();});
+document.getElementById('p').addEventListener('keydown',e=>{if(e.key==='Enter')submit();});
+const _p2=document.getElementById('p2'); if(_p2) _p2.addEventListener('keydown',e=>{if(e.key==='Enter')submit();});
 </script></body></html>`;
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
   return res.end(html);
@@ -3768,6 +3903,23 @@ const server = http.createServer(async (req, res) => {
     if (p === '/health') {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       return res.end('ok');
+    }
+
+    // v5.2.6：播放链路鉴权（商店审核要求「补充访问鉴权」）
+    const isPlayReq = p === '/m3u' || p === '/m3u8' || p === '/playlist.m3u' || p === '/play' ||
+      p.startsWith('/m3u/') || p.startsWith('/play/') || p.startsWith('/proxy/');
+    if (isPlayReq && req.method === 'GET') {
+      // 全新安装（还没有任何频道）必须先在页面上设置管理员账号；
+      // 老用户升级时频道已存在，为不打断正在使用的电视订阅，放行已配置的模式（默认 off）。
+      if (setupRequired() && channels.length === 0) {
+        return sendText(res, 503, 'text/plain; charset=utf-8',
+          '# XTE-IPTV: 尚未设置管理员账号\n' +
+          '# 请先用浏览器打开 http://<NAS地址>:' + PORT + '/ 设置用户名和密码，之后播放地址才可用。\n');
+      }
+      if (!checkPlayAccess(req, parsed)) {
+        log('warn', '播放请求未通过鉴权', { path: p, ip: clientIp(req) });
+        return sendPlayDenied(req, res);
+      }
     }
 
     // 多线路固定路径（对标 xTeVe，PC 客户端依赖）：/m3u/inner|ipv6|frp|all.m3u8
@@ -3844,16 +3996,22 @@ const server = http.createServer(async (req, res) => {
       return await serveSegment(req, res, parsed);
     }
     if (p.startsWith('/api/')) {
-      // 管理 API 认证守卫（登录/认证状态接口本身放行）
-      const publicApi = p === '/api/auth/login' || p === '/api/auth/status';
-      if (!publicApi && config.authEnabled && !isAuthenticated(req, parsed)) {
-        return sendJson(res, 401, { error: '未登录或会话已过期', needAuth: true });
+      // v5.2.6：首次使用必须先在页面上设置管理员账号（未设置前除认证接口外一律拒绝）
+      const authApi = p === '/api/auth/login' || p === '/api/auth/status' ||
+        (p === '/api/auth/setup' && setupRequired());
+      if (!authApi) {
+        if (setupRequired()) {
+          return sendJson(res, 401, { error: '首次使用请先设置管理员账号', setupRequired: true, needAuth: true });
+        }
+        if (config.authEnabled && !isAuthenticated(req, parsed)) {
+          return sendJson(res, 401, { error: '未登录或会话已过期', needAuth: true });
+        }
       }
       return await handleApi(req, res, parsed);
     }
-    // 管理界面静态资源：未登录时返回登录页
-    if (config.authEnabled && !isAuthenticated(req, parsed)) {
-      return serveLoginPage(req, res);
+    // 管理界面静态资源：未登录（或还没设密码）时返回登录/初始化页
+    if (setupRequired() || (config.authEnabled && !isAuthenticated(req, parsed))) {
+      return serveAuthPage(req, res);
     }
     return serveStatic(req, res, parsed);
   } catch (e) {
@@ -3898,6 +4056,11 @@ server.listen(PORT, BIND_HOST, () => {
     segRetryIntervalMs: config.segRetryIntervalMs,
   });
   const bases = getLineBases();
+  if (playAuthUpgraded) {
+    log('warn', '从旧版本升级：播放地址鉴权暂保持关闭（已有电视订阅地址继续可用）；如需防护请在「设置 → 播放地址鉴权」开启');
+  } else if (playAuthRequired()) {
+    log('info', '播放地址鉴权已开启：播放列表/分片需带访问令牌（登录后台首页可复制带令牌的地址）', { mode: config.playAuth });
+  }
   log('info', '线路基地址', {
     inner: bases.inner || '(未启用)',
     ipv6: bases.ipv6 || '(未启用/未填 host)',

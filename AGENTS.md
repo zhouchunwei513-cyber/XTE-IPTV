@@ -1,8 +1,36 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.5
+# XTE-IPTV 直播代理 (FPK) v5.2.6
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.5（当前）：包名 xte → xte-iptv + 新图标（上架商店）**
+- **v5.2.6（当前）：访问鉴权（商店审核要求）**
+  - **背景**：飞牛商店审核驳回「Web 管理台默认未开启登录，监听 0.0.0.0:34500，可匿名读取直播源、频道与配置，
+    并获取播放列表。请补充访问鉴权」。**不要再把默认值改回 `authEnabled:false` / `playAuth:'off'`**，
+    否则会再次被驳回。
+  - **① 首次强制初始化**：`setupRequired()` = `!config.authPassHash`。全新安装打开首页只能看到初始化页
+    （用户名 + 密码两次输入，密码 ≥6 位），`/api/*` 除 `login/status/setup` 外一律
+    `401 {setupRequired:true}`；播放链路在「频道数为 0」时返回 503 提示先初始化。
+    **注意：判据必须是「频道数为 0」，因为老用户升级时频道已存在，不能把人家的电视订阅掐断。**
+  - **② 管理登录加固**：`LOGIN_FAILS` 按 IP 记失败，60 秒窗口内 5 次即 `429`；成功后清零。
+  - **③ 播放地址令牌**：`config.playAuth`（`'token'` 默认 / `'off'`）+ `config.playToken`
+    （`crypto.randomBytes(12).toString('hex')`，首启生成并立即 `saveJson` 落盘，否则重启换令牌会让所有订阅失效）。
+    `checkPlayAccess()` 接受三种身份：`?k=<playToken>`、已登录会话、HTTP Basic（`http://user:pass@host:port/...`）；
+    未通过 → `401` + `WWW-Authenticate: Basic`，播放器可自行弹账号密码框。
+  - **④ 改写点（漏一处就会 401）**：所有播放地址生成必须过 `withPlayKey()`——
+    `channelPlayUrl()`（`/play/{id}.m3u8`、渐进式 `/proxy/ts/{id}.<ext>`）、
+    `rewriteMediaPlaylist()` 里的 `rewriteUri()`（分片/子清单/EXT-X-KEY/EXT-X-MAP/EXT-X-MEDIA）、
+    多源优选的 302 `Location`。新增任何拼播放地址的代码都要跟进。
+  - **⑤ 升级兼容**：`config.json` 里没有 `playAuth` 字段（≤5.2.5）时首启置 `'off'` 并 warn 提示，
+    避免已填进电视的旧地址突然失效；界面「设置 → 播放地址鉴权」可一键开启/关闭/重置令牌。
+  - **⑥ 接口**：`POST /api/auth/play {action:'on'|'off'|'regen'}`（需登录）；
+    `GET /api/auth/status` 与 `/api/status` 返回 `{authEnabled, setupRequired, username, playAuth:{mode,token}}`。
+  - **⑦ 前端**：设置页「播放地址鉴权」面板（令牌只读展示 + 开启/关闭/重置，均二次确认）；
+    仪表盘播放地址由 `withPlayKeyFE()` 自动补 `?k=`；`loadDash()` 从 `/api/status` 取令牌。
+  - **⑧ 实测**：全新目录 → 首页初始化页、`/api/status` 401、`/m3u/inner.m3u8` 503；
+    设账号后 `/m3u/inner.m3u8` 无 `k` 得 401、带 `k` 得 200（533 条），分片带 `k` 200/10.4MB、去掉 `k` 401，
+    `ffprobe` 整链 `h264 1920x1080 + aac`；HTTP Basic 正确 200 / 错误 401；连错 5 次第 6 次 429；
+    升级目录（旧 config 无 `playAuth`）→ 播放列表 200 匿名可播、首页仍要求初始化；`on/off/regen` 三个动作均生效。
+
+- **v5.2.5（上一版）：包名 xte → xte-iptv + 新图标（上架商店）**
   - **为什么要改**：飞牛商店「注册包名」要求 5~30 位，旧 `appname = xte` 只有 3 位，无法注册。
     `manifest` 现为 `appname = xte-iptv`、`display_name = XTE-IPTV`、`desktop_applaunchname = xte-iptv.Application`，
     `app/ui/config` 的键同步改为 `xte-iptv.Application`（改一处漏一处会导致桌面图标点不开）。
