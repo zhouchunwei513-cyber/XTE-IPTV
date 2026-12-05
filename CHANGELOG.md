@@ -1,3 +1,32 @@
+## v5.2.10 (2026-12-05) — FLV 直播每 3 分钟卡死
+
+现场：用户「其他台都可以了，凤凰资讯台为什么播放一会就卡住不动了」。日志铁证：
+
+```
+06:41:10 WARN 在途分片超时中止 {"key":"/fengshows-info.flv","reason":"age","ageMs":182082,"bytes":24683015,"clients":1}
+06:41:10 ERROR 分片流式传输中断 {"channel":"凤凰资讯","type":"timeout","error":"inflight-timeout"}
+06:44:35 WARN 在途分片超时中止 … {"reason":"age","ageMs":180833,"bytes":24365784}
+```
+
+凤凰资讯/中文/香港是 `http://192.168.31.101:1905/fengshows-*.flv`（`video/x-flv`，chunked，无 Content-Length）
+的**永不结束直播流**。`/proxy/ts/<id>.flv` 走 `serveSegment`，旧版不识别渐进式媒体：
+① 数据无限累积进 `inflight.chunks`（3 分钟 24MB）；② `sweepInflight()` 按 `maxInflightMs=180s` 判「挂死」并
+`aborter('inflight-timeout')` 掐断 → 播放器收到被截断的字节流，FLV 没有分片概念无法重试 → 画面定住。
+HLS 频道不受影响（真有分片、超时可重试），所以表现为「只有凤凰卡」。
+
+### 后端
+- `serveSegment()` 开头新增 `isProgressiveMedia(targetUrl)` 判断 → 直接 `pipeUpstream(..., 'progressive-seg')`，
+  不进会话缓冲/在途表/缓存，也不受任何年龄或总量限制（直播流不存在「完成」）。
+- `sweepInflight()`：`age > maxAge` 强杀改为 `age > maxAge && !inf.live`（只对非直播连接生效），
+  停滞判死（`inflightStallMs`）对两者都保留——真正挂住的直播流仍会被清掉。
+- `fetchSegment()` 创建在途记录时标记 `live: isProgressiveMedia(url)`。
+- `SegmentSession.prefetchAhead()` 对渐进式媒体直接返回：预取会开第二条永不断开的回源，纯浪费带宽与内存。
+
+### 实测（dev 34555，数据复制现网）
+- 210 秒长连：全程 `渐进式媒体直接透传（直播流不缓存）`，**无**「在途分片超时中止」，
+  无 inflight 累积（旧版 3 分钟必现 24MB/age 180s 中止）。
+- HLS 频道（CCTV1）播放与 `ffprobe` 无回归。
+
 ## v5.2.9 (2026-12-05) — 卡顿治理：码率适配 + 切换防抖 + IPv6 死跳转
 
 现场（家里机 PC 客户端「隔一会卡一下」）实测：客户端只能稳定消费约 5.3 Mbps，而自动优选给它的是

@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.9';
+const APP_VERSION = '5.2.10';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -952,6 +952,11 @@ function pipeUpstream(targetUrl, req, res, extraLog, onBytes) {
       res.writeHead(status, upHeaders);
       up.on('data', (c) => { bytes += c.length; });
       up.pipe(res);
+      // v5.2.10：直播流「上游正常结束」也要留痕——播放器侧表现为画面定住，
+      // 日志里必须能区分「上游关了」和「我们掐断的」，否则下次排查又从零开始。
+      up.on('end', () => {
+        log('info', '透传流结束 ' + (extraLog || ''), { bytes: bytes, durationMs: Date.now() - startedAt, byClient: false });
+      });
       up.on('error', (e) => {
         log('error', '透传流出错 ' + (extraLog || ''), { error: e.message });
         try { res.end(); } catch {}
@@ -1568,6 +1573,7 @@ class SegmentSession {
 
   // 按需预拉取：定位当前分片在最新索引中的位置，续拉后 N 片（串行）
   prefetchAhead(currentUrl) {
+    if (isProgressiveMedia(currentUrl)) return; // v5.2.10：直播流不预取（会开第二条永不断开的回源）
     if (!this._prefetchAllowed()) return; // 切台/多路并发时停止预取，把带宽让给当前频道
     const curKey = segKey(currentUrl);
     const list = this.lastSegs;
@@ -1609,6 +1615,9 @@ class SegmentSession {
       clients: [], contentType: 'video/mp2t', startedAt: t0, slowClient: false,
       resolve: null, reject: null, promise: null, upstream: null,
       lastDataAt: t0, aborter: null,
+      // v5.2.10：直播流（FLV/MP4 直连）没有「结束」，sweepInflight 不按年龄强杀。
+      // 排除 .ts：HLS 分片有明确结束，必须保留 age 强杀（防「永不结束的假分片」撑爆内存）。
+      live: isProgressiveMedia(url) && !/\.ts(\?|$)/i.test(url),
     };
     inflight.promise = new Promise((resolve, reject) => {
       inflight.resolve = resolve;
@@ -2222,7 +2231,9 @@ function sweepInflight() {
       if (!inf || inf.finished || inf.aborted) continue;
       const idle = now - (inf.lastDataAt || inf.startedAt || now);
       const age = now - (inf.startedAt || now);
-      if (idle > stallMs || age > maxAge) {
+      // v5.2.10：直播型连接（无 Content-Length 的 FLV/MP4 直播）没有「结束」这一说，
+      // 只按停滞判死，不能按年龄判死，否则每次存活到 maxInflightMs 就被自己掐断。
+      if (idle > stallMs || (age > maxAge && !inf.live)) {
         log('warn', '在途分片超时中止 session=' + s.id,
           { key: shortKey(key), reason: idle > stallMs ? 'stall' : 'age', idleMs: idle, ageMs: age,
             bytes: inf.bytes, clients: (inf.clients || []).length,
@@ -3818,6 +3829,21 @@ async function serveSegment(req, res, parsed) {
   const targetUrl = q.url;
   const sid = q.sid;
   if (!targetUrl) return sendJson(res, 400, { error: 'missing url' });
+
+  // v5.2.10：渐进式直播（FLV/MP4 直播流）必须原样透传。
+  //   旧版把它们当分片处理：数据无限累积进 inflight（实测 24MB/3min），
+  //   随后被 sweepInflight() 的 maxInflightMs(180s) 当成「挂死分片」中止 →
+  //   播放器收到的是一条被切断的字节流，没有分片可重试，只能定住（凤凰资讯实测每 3 分钟卡一次）。
+  //   这类流没有「分片」概念，也不能等结束，任何按年龄/总量的强杀都是错的。
+  //   ⚠️ 判定必须排除「.ts 分片」：PROGRESSIVE_RE 里含 ts（为兼容「单文件 TS 直播」频道），
+  //   而 HLS 分片也叫 xxx.hls.ts —— 直接用它判会把所有 TS 分片都踢出缓冲链路（实测命中过）。
+  //   所以只有「扩展名不是 .ts」或「这个 URL 本身就是某个频道的源地址」才算直播流。
+  const chanOfTarget = channels.find((c) => c.url === targetUrl) || null;
+  if (isProgressiveMedia(targetUrl) && (!/\.ts(\?|$)/i.test(targetUrl) || chanOfTarget)) {
+    log('info', '渐进式媒体直接透传（直播流不缓存）',
+      { channel: (chanOfTarget && chanOfTarget.name) || '', url: shortKey(targetUrl) });
+    return pipeUpstream(targetUrl, req, res, 'progressive-seg');
+  }
 
   // 通过 sid 找会话；找不到（服务重启后播放器沿用旧 sid、或会话已被回收）时，
   // 按分片 URL 反查频道并重建会话，继续走缓冲链路；只有实在匹配不到频道才纯透传兜底。

@@ -1,8 +1,22 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.9
+# XTE-IPTV 直播代理 (FPK) v5.2.10
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.8（当前）：卡顿治理——码率适配 + 切换防抖 + IPv6 死跳转**
+- **v5.2.9（当前）：FLV 直播每 3 分钟卡死**
+  - **现象**：凤凰资讯/凤凰中文/凤凰香港（`fengshows-*.flv`，`video/x-flv`、chunked、无 Content-Length）
+    播放约 3 分钟后画面定住；HLS 频道正常。
+  - **根因**：这类是永不结束的直播流，但 `/proxy/ts/<id>.flv` 走的是 `serveSegment`，旧版不判渐进式媒体，
+    把它当分片：数据无限累积（3 分钟 24MB）→ `sweepInflight()` 按 `maxInflightMs=180000` 判「挂死」并
+    `aborter('inflight-timeout')` 掐断。日志 `在途分片超时中止 reason:"age" ageMs:182082` 是铁证。
+    **直播流没有分片可重试，一旦被掐就是永久定住**，这与 HLS 的「坏片可跳过」完全不同。
+  - **① 透传**：`serveSegment()` 开头 `if (isProgressiveMedia(targetUrl)) return pipeUpstream(..., 'progressive-seg')`，
+    不进缓冲/在途表/缓存。**新增任何走 serveSegment 的路径都要先判渐进式媒体。**
+  - **② 在途清扫**：`age > maxAge` → `age > maxAge && !inf.live`（`fetchSegment` 建记录时 `live: isProgressiveMedia(url)`），
+    停滞判死保留（真挂住的直播流仍清掉）。
+  - **③ 预取**：`prefetchAhead()` 遇渐进式媒体直接 return（预取会开第二条永不断开的回源）。
+  - **④ 实测**：dev 34555 长连 210s 全程「渐进式媒体直接透传（直播流不缓存）」、无 age 中止、无 24MB 累积；HLS 无回归。
+
+- **v5.2.8（上一版）：卡顿治理——码率适配 + 切换防抖 + IPv6 死跳转**
   - **现场**：家里机 PC 客户端「隔一会卡一下」。实测客户端只能稳定消费 ~5.3 Mbps（`ss` 显示
     `rwnd_limited 61.6%`、Send-Q 长期 5MB），而多源优选按「码率越高越好」给它选了 7.7 Mbps 的源；
     同时 CCTV1 在 1 小时内被自动切换 21 次（两个源互相弹），每次切换都重建会话 → 卡。
