@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.8';
+const APP_VERSION = '5.2.9';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -160,6 +160,12 @@ const DEFAULT_CONFIG = {
   lineInner: { enabled: true, host: '', port: ENV_PORT },
   lineIpv6: { enabled: false, host: '', port: ENV_PORT },
   lineFrp: { enabled: false, host: '', port: ENV_PORT },
+  // 多源优选的码率上限（v5.2.9）：同一频道有多条源时，原先「码率越高越优先」会让客户端被
+  //  高码率源压死——现网 CCTV1 三条源分别是 7.7/4.3/4.0 Mbps，自动选了 7.7 Mbps，
+  //  而客户端实测只能稳定消费约 5.3 Mbps，服务端 send-q 长期写满（rwnd_limited 61.6%），
+  //  播放器周期性欠载 = 「隔一会卡一下」。现在改为「不超过上限的最高码率」，全部超限时取最接近的。
+  //  0 = 不限制（回到旧的越高越好）。
+  maxBitrateKbps: 6000,
   mergeLines: false,              // 是否生成三线路合并列表 /m3u/all.m3u8
   // 访问鉴权（v5.2.6 起默认开启 —— 飞牛商店审核要求：不得默认匿名可读直播源/配置/播放列表）
   //   - 管理界面 + /api/* 必须登录；首次启动强制设置管理员账号（未设置前除认证接口外全部拒绝）
@@ -518,6 +524,32 @@ function noteLoginFail(ip) {
 //          ② 跳过 docker0/br-/veth/tailscale/zt/tun 等虚拟网卡；
 //          ③ 支持环境变量 XTE_LAN_IP 手工指定；④ 结果缓存 60s。
 let lanIpCache = { ip: '', at: 0 };
+// v5.2.9：本机有没有「可用的公网 IPv6」。运营商源（如山西移动）会大量 302 到
+// 2409:8087:... 这类 IPv6 边缘节点；飞牛 NAS 若只有 ULA(fd..)/链路本地(fe80)，跟着跳
+// 必然 ENETUNREACH（现网 1 小时 176 次分片失败、451 次索引刷新失败），每片白等一轮。
+// 检测结果缓存 60s，避免每个请求都遍历网卡。
+let _v6Cache = { at: 0, ok: false };
+function hasGlobalIPv6() {
+  const now = Date.now();
+  if (now - _v6Cache.at < 60000) return _v6Cache.ok;
+  let ok = false;
+  try {
+    const ifs = os.networkInterfaces();
+    for (const name of Object.keys(ifs)) {
+      if (/^(lo|docker|br-|veth|virbr|vmnet|tun|tap|tailscale|zt|utun|wg|dummy)/i.test(name)) continue;
+      for (const a of ifs[name] || []) {
+        if (a.internal) continue;
+        const ip = String(a.address || '');
+        if (!ip.includes(':')) continue;                       // 只看 IPv6
+        if (/^(fe80|fd[0-9a-f]{2}|fc[0-9a-f]{2})/i.test(ip)) continue;  // 链路本地 / ULA 不算
+        ok = true; break;
+      }
+      if (ok) break;
+    }
+  } catch (e) { ok = false; }
+  _v6Cache = { at: now, ok };
+  return ok;
+}
 function detectLanIp() {
   const forced = String(process.env.XTE_LAN_IP || '').trim();
   if (forced) return forced;
@@ -814,6 +846,7 @@ function fetchUpstream(targetUrl, { headers, timeoutMs, method } = {}) {
     delete reqHeaders.host;
     delete reqHeaders.Host;
 
+    let v6Skips = 0;
     const doReq = (urlStr, redirsLeft, forceFamily) => {
       let u;
       try { u = new URL(urlStr); } catch (e) { return reject(e); }
@@ -863,6 +896,15 @@ function fetchUpstream(targetUrl, { headers, timeoutMs, method } = {}) {
         if (status >= 300 && status < 400 && res.headers.location && redirsLeft > 0) {
           res.resume();
           const next = new URL(res.headers.location, urlStr).toString();
+          // 本机没有公网 IPv6 时，跳到 IPv6 边缘节点是 100% 失败的（现网占了 80% 的跳转），
+          // 直接跳过并回到原始地址重新取节点（IPv4），省掉每片一次的必然失败 + 重试。
+          let nextV6 = false;
+          try { nextV6 = new URL(next).hostname.includes(':'); } catch (e) { nextV6 = false; }
+          if (nextV6 && !hasGlobalIPv6() && v6Skips < 2) {
+            v6Skips++;
+            netLog('info', '回源跳过 IPv6 目标（本机无公网 IPv6）', { to: hostLabel(next), attempt: v6Skips });
+            return doReq(targetUrl, redirsLeft - 1, 4);
+          }
           netLog('info', '回源重定向', { from: hostLabel(u), to: hostLabel(next), status, connectMs });
           return doReq(next, redirsLeft - 1, forceFamily);
         }
@@ -2579,6 +2621,14 @@ const GROUP_RUNTIME = new Map();   // groupKey -> { currentId, switchedAt, from,
 const groupFail = new Map();       // channelId -> { count, at, reasons: [...] }
 const GROUP_THRESHOLD = 2;         // 窗口内失败达到该次数就切换
 const GROUP_FAIL_WINDOW = 180000;  // 失败计数窗口 3 分钟
+// v5.2.9 防抖：现网 CCTV1 在 1 小时内被自动切了 21 次（两个源互相弹），每次切换都会让播放器
+// 重新拉清单、重建会话 → 「隔一会卡一下」。三个闸门：①网络类抖动不当成确定性故障（要 2 次才切）；
+// ②切完 90 秒内不再切（给新源验证时间）；③切过去 2 次都立刻失败就静音该组 10 分钟，回到原源。
+const GROUP_COOLDOWN_MS = 90000;   // 切换后冷却期
+const GROUP_MUTE_MS = 600000;      // 反复失败后的静音期
+const GROUP_MAX_HOPS = 2;          // 冷却期内允许的连续切换次数上限
+const groupMute = new Map();       // groupKey -> { until, reason }
+const groupHops = new Map();       // groupKey -> { count, at }
 
 // 频道名归一：全角转半角、去括号、剥清晰度/线路后缀、去标点空白、小写
 // CCTV1 / CCTV1高清 / CCTV-1 / ＣＣＴＶ1 → cctv1；北京卫视4K / 北京卫视 → 北京卫视
@@ -2628,6 +2678,28 @@ function groupMemberScore(c) {
   const recentFail = f && Date.now() - f.at < 120000 ? f.count : 0;
   return { recentFail, st, kbps: (q && q.kbps) || 0, ms: (q && q.ms) || 99999 };
 }
+// 码率上限（0 = 不限）。返回配置值，非法值回落 6000
+function bitrateCap() {
+  const v = config.maxBitrateKbps;
+  return (Number.isInteger(v) && v >= 0) ? v : 6000;
+}
+// 码率适配分：不超上限的源按码率降序（够用且最好）；超上限的源按「超出多少」降序（越接近上限越靠前）；
+// 未知码率按上限的一半参与排序（既不抢高码率源，也不被无端排到最后）
+// 码率打分（v5.2.9 核心）：目标不是「最高码率」，而是「客户端扛得住的最好画质」。
+//   tier 0 = 达标区间（不超上限，且不低于上限的一半）；tier 1 = 不理想（超上限，或画质降级到不到一半）。
+//   v 越大越好：tier0 内越接近上限越大；tier1 内「偏离上限越少」越大（超出 6828 比降到 1633 更可取）。
+//   —— 现网 CCTV5 五条源是 8463/8061/7931/7592/1633，若单纯「取不超上限的最高」会选 1633（SD），
+//      这里会正确地选 7592（只超 26%，画质与带宽均衡）。
+function bitrateScore(kbps) {
+  const cap = bitrateCap();
+  if (!cap) return { tier: 0, v: kbps || 0 };
+  if (!kbps) return { tier: 1, v: 0 };            // 未检测到码率：不清楚，排在两侧之间
+  if (kbps <= cap) {
+    if (kbps >= cap * 0.5) return { tier: 0, v: kbps };
+    return { tier: 1, v: 0 - (cap - kbps) };      // 画质降级太多
+  }
+  return { tier: 1, v: 0 - (kbps - cap) };        // 超出上限太多也不好
+}
 function sortGroupMembers(g, excludeId) {
   return g.members
     .filter((c) => c.enabled !== false && c.id !== excludeId)
@@ -2635,7 +2707,8 @@ function sortGroupMembers(g, excludeId) {
     .sort((a, b) =>
       (a.s.recentFail - b.s.recentFail) ||
       (b.s.st - a.s.st) ||
-      (b.s.kbps - a.s.kbps) ||
+      (bitrateScore(a.s.kbps).tier - bitrateScore(b.s.kbps).tier) ||
+      (bitrateScore(b.s.kbps).v - bitrateScore(a.s.kbps).v) ||
       (a.s.ms - b.s.ms) ||
       (a.i - b.i))
     .map((x) => x.c);
@@ -2689,6 +2762,9 @@ function groupsSummary() {
 }
 
 // 故障计票：窗口内达到阈值就切到组内下一个可用源；成功播放清零
+// 网络类抖动（上游抖动、IPv6 不可达、连接被重置、排队超时）不应当成「这个源坏了」，
+// 否则一次抖动就换台；只有确定性问题（4xx/5xx、不是 HLS、地址格式错误）才立即切换。
+const TRANSIENT_FAIL_RE = /timeout|timed? out|ECONNRESET|ECONNREFUSED|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|EPIPE|aborted|socket hang up|源站繁忙|busy|超时|被重置/i;
 function noteGroupFailure(ch, reason, immediate) {
   if (!ch || !GROUP_PREF.enabled || !GROUP_PREF.autoFailover) return false;
   const g = groupOf(ch);
@@ -2700,8 +2776,23 @@ function noteGroupFailure(ch, reason, immediate) {
   f.reasons.push(String(reason || '').slice(0, 80));
   if (f.reasons.length > 3) f.reasons = f.reasons.slice(-3);
   groupFail.set(ch.id, f);
-  const need = immediate ? 1 : GROUP_THRESHOLD;
+  const transient = TRANSIENT_FAIL_RE.test(String(reason || ''));
+  const need = (immediate && !transient) ? 1 : GROUP_THRESHOLD;
   if (f.count < need) return false;
+  const mute = groupMute.get(g.key);
+  if (mute && mute.until > now) {
+    if (!mute.loggedAt || now - mute.loggedAt > 60000) {
+      mute.loggedAt = now;
+      log('warn', '多源自动切换已暂停（该组反复切换无效）', {
+        group: g.name, remainSec: Math.round((mute.until - now) / 1000), reason: mute.reason || '',
+      });
+    }
+    return false;
+  }
+  const rt0 = GROUP_RUNTIME.get(g.key) || {};
+  // 刚切过就让新源跑满冷却期（避免两个源来回弹）；但如果当前源已经连续失败 3 次，
+  // 说明不是抖动而是真坏了，冷却期也允许再切，否则观众会对着黑屏干等 90 秒。
+  if (rt0.switchedAt && now - rt0.switchedAt < GROUP_COOLDOWN_MS && f.count < 3) return false;
   if (GROUP_PREF.pin[g.key]) {
     if (f.count === need) log('warn', '多源优选已锁定该源，连续失败仍按锁定播放', { group: g.name, channel: ch.name || '', fails: f.count, reason: String(reason || '').slice(0, 80) });
     return false;
@@ -2714,8 +2805,19 @@ function noteGroupFailure(ch, reason, immediate) {
   });
   const next = fresh[0] || ranked[0];
   if (!next) return false;
-  const rt = GROUP_RUNTIME.get(g.key) || {};
+  const rt = rt0;
   if (rt.currentId === next.id) return false;   // 已经切到它了，不重复切
+  // 连续切换保护：冷却期外的短时间反复切换说明两个源都不可用，静音该组一段时间
+  let hops = groupHops.get(g.key);
+  if (!hops || now - hops.at > GROUP_MUTE_MS) hops = { count: 0, at: now };
+  hops.count++; hops.at = now;
+  groupHops.set(g.key, hops);
+  if (hops.count > GROUP_MAX_HOPS) {
+    groupMute.set(g.key, { until: now + GROUP_MUTE_MS, reason: '连续切换 ' + hops.count + ' 次仍失败' });
+    hops.count = 0;
+    log('warn', '多源自动切换已暂停（该组反复切换无效）', { group: g.name, muteMinutes: 10, reason: String(reason || '').slice(0, 80) });
+    return false;
+  }
   GROUP_RUNTIME.set(g.key, { currentId: next.id, switchedAt: now, from: ch.id, reason: String(reason || '').slice(0, 80) });
   GROUP_PREF.lastGood[g.key] = next.id;
   persistGroups();
@@ -2729,7 +2831,11 @@ function noteGroupFailure(ch, reason, immediate) {
   return true;
 }
 function noteGroupSuccess(ch) {
-  if (ch) groupFail.delete(ch.id);
+  if (!ch) return;
+  groupFail.delete(ch.id);
+  // 真播成功了：清掉该组的切换计数与静音（说明当前源是好的）
+  const g = groupOf(ch);
+  if (g) { groupHops.delete(g.key); groupMute.delete(g.key); }
 }
 // 该频道是否应被重定向到同组更优的源（目标必须健康，避免来回弹）
 function groupRedirectTarget(ch) {
@@ -3242,6 +3348,16 @@ async function handleApi(req, res, parsed) {
       'refreshIntervalMin', 'logBufferSize'];
     for (const k of allowed) {
       if (body[k] !== undefined) config[k] = body[k];
+    }
+    // 码率上限（v5.2.9）：0=不限，其余 500~50000 kbps
+    if (body.maxBitrateKbps !== undefined) {
+      const mb = parseInt(body.maxBitrateKbps, 10);
+      if (!Number.isInteger(mb) || mb < 0 || (mb > 0 && mb < 500) || mb > 50000) {
+        return sendJson(res, 400, { error: '码率上限需为 0（不限）或 500~50000 kbps' });
+      }
+      config.maxBitrateKbps = mb;
+      // 上限变了就按新上限重选各组当前源（否则要等下次检测才生效）
+      try { autoPickGroups(); } catch (e) {}
     }
     if (body.lineInner) config.lineInner = normalizeLine(body.lineInner, { allowEmptyHost: true });
     if (body.lineIpv6) config.lineIpv6 = normalizeLine(body.lineIpv6);

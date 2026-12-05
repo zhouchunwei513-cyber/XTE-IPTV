@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XTE-IPTV 直播代理 v5.2.8</title>
+<title>XTE-IPTV 直播代理 v5.2.9</title>
 <style>
   :root{
     --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --border:#2a323d;
@@ -123,7 +123,7 @@
 <body>
 <div class="app">
   <aside class="side">
-    <div class="logo">XTE-IPTV<small>直播代理 v5.2.8</small></div>
+    <div class="logo">XTE-IPTV<small>直播代理 v5.2.9</small></div>
     <nav class="nav">
       <a data-tab="dash" class="active">仪表盘</a>
       <a data-tab="sources">源管理</a>
@@ -131,7 +131,7 @@
       <a data-tab="settings">系统设置</a>
       <a data-tab="logs">运行日志</a>
     </nav>
-    <div class="ver" id="ver">v5.2.8</div>
+    <div class="ver" id="ver">v5.2.9</div>
   </aside>
 
   <main class="main">
@@ -291,7 +291,18 @@
           IPv6 DDNS 或 FRP 中转线路。参数已为「长时间流畅播放」调优，不对外暴露。</p>
         <div class="settings-grid">
           <div class="field"><label>源自动刷新周期（分钟，0=关闭）</label><input type="number" id="cfg_refreshIntervalMin"></div>
+          <div class="field"><label>多源优选码率上限（kbps，0=不限）</label>
+            <select id="cfg_maxBitrateKbps">
+              <option value="0">不限（码率越高越优先，旧行为）</option>
+              <option value="3000">3000（省带宽，手机/弱网）</option>
+              <option value="4500">4500</option>
+              <option value="6000">6000（默认，1080p 高清）</option>
+              <option value="8000">8000</option>
+              <option value="12000">12000（4K / 千兆内网）</option>
+            </select></div>
         </div>
+        <p class="desc" style="margin-top:8px">同一频道有多条源时，优先选<strong>不超过上限</strong>的源里码率最高的那条；
+          全部超过上限时选最接近的一条。播放端带宽/解码跟不上时把它调低（例如 4500），比选最高码率更不容易卡。</p>
         <div style="margin-top:16px"><button onclick="saveConfig()">保存设置</button></div>
       </div>
 
@@ -1136,6 +1147,8 @@ async function saveEdit() {
 async function loadConfig() {
   const c = await API.config();
   document.getElementById('cfg_refreshIntervalMin').value = c.refreshIntervalMin;
+  const mbEl = document.getElementById('cfg_maxBitrateKbps');
+  if (mbEl) mbEl.value = String(c.maxBitrateKbps === undefined ? 6000 : c.maxBitrateKbps);
   const pe = document.getElementById('cfg_port');
   if (pe) pe.value = c.port || '';
   try {
@@ -1164,6 +1177,7 @@ async function savePort() {
 async function saveConfig() {
   const body = {
     refreshIntervalMin: parseInt(document.getElementById('cfg_refreshIntervalMin').value, 10),
+    maxBitrateKbps: parseInt(document.getElementById('cfg_maxBitrateKbps').value, 10),
   };
   const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   if (r.ok) { alert('设置已保存'); loadDash(); }
