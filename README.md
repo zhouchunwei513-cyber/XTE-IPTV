@@ -2,7 +2,7 @@
 
 > 飞牛 NAS（fnOS）上的 IPTV 直播源统一管理与智能代理。标准 HLS 输出，**无转码、零第三方依赖**，手机 / 平板 / 电视 / 电脑全终端直接看。
 
-[![version](https://img.shields.io/badge/version-5.2.10-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
+[![version](https://img.shields.io/badge/version-5.2.11-blue)]() [![license](https://img.shields.io/badge/license-MIT-green)]() [![runtime](https://img.shields.io/badge/runtime-Node.js-orange)]()
 
 ## v5.2.7 更新（服务端口可自定义 + 热切换）
 

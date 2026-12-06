@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.10';
+const APP_VERSION = '5.2.11';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -454,7 +454,24 @@ function isAuthenticated(req, parsed) {
 //        ③ 同时接受 HTTP Basic（管理员账号）与已登录会话，方便各类播放器；
 //        ④ 老用户升级默认 'off'，不打断已经在用的电视订阅。
 // ---------------------------------------------------------------------------
-function setupRequired() { return !config.authPassHash; }
+// 哈希格式：sha256 hex（64 位）。若配置文件被手改成别的东西（或将来换了算法），
+// 旧哈希永远算不出来 → 用户再也登不进去（只能手改 config.json）。
+// 这种情况按「需要初始化」处理：页面回到初始化流程，可重新设置账号。
+function hashLooksValid(h) {
+  return typeof h === 'string' && /^[0-9a-f]{64}$/i.test(h);
+}
+function setupRequired() {
+  if (!config.authPassHash) return true;
+  if (!hashLooksValid(config.authPassHash)) {
+    if (!setupRequired._warned) {
+      setupRequired._warned = true;
+      log('warn', '管理员密码哈希格式异常，已回到初始化流程（可直接重设账号）',
+        { hashLen: String(config.authPassHash).length });
+    }
+    return true;
+  }
+  return false;
+}
 function playAuthRequired() { return config.playAuth !== 'off'; }
 // 给播放地址追加访问令牌（已含 ? 的用 & 连接；未开启鉴权时原样返回）
 function withPlayKey(u) {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XTE-IPTV 直播代理 v5.2.10</title>
+<title>XTE-IPTV 直播代理 v5.2.11</title>
 <style>
   :root{
     --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --border:#2a323d;
@@ -123,7 +123,7 @@
 <body>
 <div class="app">
   <aside class="side">
-    <div class="logo">XTE-IPTV<small>直播代理 v5.2.10</small></div>
+    <div class="logo">XTE-IPTV<small>直播代理 v5.2.11</small></div>
     <nav class="nav">
       <a data-tab="dash" class="active">仪表盘</a>
       <a data-tab="sources">源管理</a>
@@ -131,7 +131,7 @@
       <a data-tab="settings">系统设置</a>
       <a data-tab="logs">运行日志</a>
     </nav>
-    <div class="ver" id="ver">v5.2.10</div>
+    <div class="ver" id="ver">v5.2.11</div>
   </aside>
 
   <main class="main">
@@ -323,7 +323,7 @@
         <p class="desc">打开管理后台必须登录（默认已开启）。播放地址的访问控制在下方「播放地址鉴权」中单独设置。</p>
         <div class="settings-grid">
           <div class="field"><label>管理用户名</label><input type="text" id="auth_user" placeholder="如 admin"></div>
-          <div class="field"><label id="auth_pw_label">新密码（≥4 位）</label><input type="password" id="auth_pass" placeholder="设置新密码"></div>
+          <div class="field"><label id="auth_pw_label">新密码（至少 6 位）</label><input type="password" id="auth_pass" placeholder="设置新密码"></div>
           <div class="field" id="auth_old_wrap" style="display:none"><label>当前密码（修改时填写）</label><input type="password" id="auth_old" placeholder="已启用认证时需验证当前密码"></div>
         </div>
         <div style="margin-top:16px;display:flex;gap:10px">
@@ -389,6 +389,22 @@
   </div>
 </div>
 
+<script>
+// 会话过期收敛：本页带着旧令牌却被服务端判 401 时，回登录页重新登录。
+// 不这么做的话，前端会持续重试失败请求，浏览器标签会空转（实测 CPU 100%、页面卡死）。
+(function(){
+  var of = window.fetch;
+  window.fetch = function(){
+    return of.apply(this, arguments).then(function(r){
+      if (r && r.status === 401 && localStorage.getItem('xte_token')) {
+        localStorage.removeItem('xte_token');
+        if (location.pathname.indexOf('/login') !== 0) location.href = '/';
+      }
+      return r;
+    });
+  };
+})();
+</script>
 <script>
 // ===== v5.1 管理认证：全局 fetch 自动带会话 token，遇 401 回登录页 =====
 (function () {

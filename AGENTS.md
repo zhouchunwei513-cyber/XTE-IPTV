@@ -1,8 +1,15 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.10
+# XTE-IPTV 直播代理 (FPK) v5.2.11
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.9（当前）：FLV 直播每 3 分钟卡死**
+- **v5.2.11（当前）：防止密码哈希损坏导致永久锁死**
+  - 现象排查：曾以为「假哈希 `$scrypt$fake` 仍能登录」是绕过，实为 `config.authEnabled === false` 时
+    `/api/auth/login` 按设计放行（`未启用认证时直接放行`）。**不要删掉这条分支**，否则关闭认证后无法登录后台。
+  - 真实风险：`authPassHash` 不合格式 → `hashPass()` 永不为真 → **永久锁死**（只能手改 config.json）。
+  - 修复：`hashLooksValid()`（64 位 hex）+ `setupRequired()` 在哈希非法时也返回 true（回初始化流程可自助重设），
+    只告警一次。合法配置行为不变。
+
+- **v5.2.10（上一版）：FLV 直播每 3 分钟卡死**
   - **现象**：凤凰资讯/凤凰中文/凤凰香港（`fengshows-*.flv`，`video/x-flv`、chunked、无 Content-Length）
     播放约 3 分钟后画面定住；HLS 频道正常。
   - **根因**：这类是永不结束的直播流，但 `/proxy/ts/<id>.flv` 走的是 `serveSegment`，旧版不判渐进式媒体，
