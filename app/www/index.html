@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XTE-IPTV 直播代理 v5.2.11</title>
+<title>XTE-IPTV 直播代理 v5.2.12</title>
 <style>
   :root{
     --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --border:#2a323d;
@@ -123,7 +123,7 @@
 <body>
 <div class="app">
   <aside class="side">
-    <div class="logo">XTE-IPTV<small>直播代理 v5.2.11</small></div>
+    <div class="logo">XTE-IPTV<small>直播代理 v5.2.12</small></div>
     <nav class="nav">
       <a data-tab="dash" class="active">仪表盘</a>
       <a data-tab="sources">源管理</a>
@@ -131,7 +131,7 @@
       <a data-tab="settings">系统设置</a>
       <a data-tab="logs">运行日志</a>
     </nav>
-    <div class="ver" id="ver">v5.2.11</div>
+    <div class="ver" id="ver">v5.2.12</div>
   </aside>
 
   <main class="main">
@@ -197,7 +197,7 @@
         </div>
         <div class="row">
           <div class="field"><label>名称</label><input id="srcName" placeholder="如：FRP主源 / 我的订阅"></div>
-          <div class="field src-field" data-field="url" style="flex:2"><label>M3U 地址（远程 URL 或服务器本地路径）</label><input id="srcUrl" placeholder="http://.../playlist.m3u 或 /data/list.m3u"></div>
+          <div class="field src-field" data-field="url" style="flex:2"><label>M3U 地址（远程 URL 或服务器本地路径，仅 /vol1~/vol20 与应用数据目录）</label><input id="srcUrl" placeholder="http://.../playlist.m3u 或 /vol1/1000/media/list.m3u"></div>
           <div class="field src-field hide" data-field="upload" style="flex:2"><label>选择本地 M3U 文件</label><input id="srcFile" type="file" accept=".m3u,.m3u8,.txt,text/plain" onchange="onSrcFilePick()"></div>
           <div class="field" style="min-width:auto;flex:0 0 auto"><label>&nbsp;</label><button onclick="addSource()">添加源</button></div>
         </div>
@@ -792,6 +792,12 @@ async function addSource() {
     payload.url = url;
     // 服务器本地绝对路径（/data/... 或 C:\...）按 local 读取，其余按远程 URL
     payload.type = /^([a-zA-Z]:[\\/]|\/)/.test(url) ? 'local' : 'remote';
+    if (payload.type === 'local') {
+      if (!/^\/vol\d+(\/|$)|^\/vol\//.test(url)) {
+        return alert('本地路径仅允许 /vol1~/vol20 或应用数据目录下的文件；系统目录（/etc、/tmp、/ 等）一律拒绝。\n如需放行其它目录，请通过环境变量 XTE_LOCAL_SOURCE_ROOTS 显式配置。');
+      }
+      if (url.split('/').includes('..')) return alert('路径不能包含 ..');
+    }
   } else if (srcMode === 'upload') {
     if (!srcFileContent) return alert('请选择本地 M3U 文件');
     payload.origin = 'upload';

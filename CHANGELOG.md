@@ -1,3 +1,29 @@
+## v5.2.12 (2026-12-08) — 本地源路径白名单（商店审核第二轮驳回）
+
+> 审核原文：「本地播放源路径可读取 /etc/passwd，并接受 /tmp、/、./，未限制在 /vol*。请限制文件接口路径」
+
+旧版 `POST /api/sources` 接受 `type: 'local'` + 任意路径，`refreshSource()` 直接 `fs.readFileSync(src.url)`
+→ 管理台可以借「本地源」读取 NAS 上任意文件（`/etc/passwd`、`/proc/...`、甚至 `/`）。
+
+### 后端
+- 新增 `localPathAllowed(rawPath)`：只接受**绝对路径**；拒绝含 `..` 的路径；
+  `fs.realpathSync()` 解析后必须落在 `/vol1~/vol20`、`DATA_DIR`（或 `XTE_LOCAL_SOURCE_ROOTS` 冒号分隔的额外根）之内；
+  必须是普通文件、≤32MB。软链接跳出白名单同样被拒。
+- `refreshSource()` 本地读取前强校验（兜底，任何调用路径都过闸）。
+- `POST /api/sources`：`origin:'url'` 且 `http(s)://` → 强制 remote；其余绝对路径走白名单校验，失败回 400
+  「本地源路径不被允许：…」。
+- `PATCH /api/sources/:id`：改 `url`/`type` 同样过白名单（否则 PATCH 可绕过 POST）。
+
+### 前端
+- 输入框标签改为「远程 URL 或服务器本地路径，仅 /vol1~/vol20 与应用数据目录」，占位示例改为 `/vol1/1000/media/list.m3u`。
+- 提交前预检：非 `/vol*` 直接提示并拒绝，含 `..` 提示；后端仍做最终校验。
+
+### 实测（dev）
+- `POST /api/sources {type:'local', url:'/etc/passwd'}` → 400「只允许 /vol1~/vol20 或应用数据目录下的文件」
+- `/tmp/x.m3u`、`../etc/passwd`、`relative.m3u`、`/` 全部 400；`/vol3/@appdata/xte-iptv/data/sources/src_*.m3u` 正常导入
+- `PATCH` 改成 `/etc/passwd` → 400；改成合法 `/vol*` 路径正常
+- 现网两源（本来就是数据目录内的上传文件）刷新与播放无回归
+
 ## v5.2.11 (2026-12-06) — 防止密码哈希损坏导致永久锁死
 
 排查「换假哈希后仍能登录」时查清了真相：那不是绕过——`authEnabled:false` 时 `/api/auth/login`

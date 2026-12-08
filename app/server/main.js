@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.11';
+const APP_VERSION = '5.2.12';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -2410,12 +2410,56 @@ setInterval(() => {
 // ---------------------------------------------------------------------------
 // 源管理：加载 M3U（远程 URL 或本地文件），解析频道
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// v5.2.12：本地源路径白名单（商店审核：本地播放源路径可读取 /etc/passwd，
+// 且接受 /tmp、/、./，未限制在 /vol*）
+//
+// 规则：只允许「绝对路径」且落在下列根之内，做 realpath 校验防软链逃逸：
+//   ① /vol<N>/（fnOS 的存储卷，用户自己的 m3u 一般放这里）
+//   ② DATA_DIR（本应用数据目录，上传/粘贴的文件落在这里）
+//   ③ XTE_LOCAL_SOURCE_ROOTS（冒号分隔，进阶用户显式放行）
+// 明确拒绝：相对路径、含 .. 的路径、/etc /tmp /proc /root /var 等系统目录。
+// **不要放宽成「任意路径可读」**，否则商店会再次驳回。
+// ---------------------------------------------------------------------------
+const LOCAL_SOURCE_EXTRA_ROOTS = (process.env.XTE_LOCAL_SOURCE_ROOTS || '')
+  .split(':').map((x) => x.trim()).filter(Boolean);
+function localSourceRoots() {
+  const roots = ['/vol'];
+  for (let i = 0; i <= 20; i++) roots.push('/vol' + i);
+  roots.push(DATA_DIR);
+  return roots.concat(LOCAL_SOURCE_EXTRA_ROOTS);
+}
+function localPathAllowed(rawPath) {
+  const p = String(rawPath || '').trim();
+  if (!p) return { ok: false, reason: '路径为空' };
+  if (!p.startsWith('/')) return { ok: false, reason: '必须是绝对路径（相对路径一律拒绝）' };
+  if (p.split('/').includes('..')) return { ok: false, reason: '路径不能包含 ..' };
+  let real;
+  try {
+    real = fs.realpathSync(p);
+  } catch (e) {
+    return { ok: false, reason: '文件不存在或无法访问：' + e.code };
+  }
+  const roots = localSourceRoots().map((r) => {
+    try { return fs.realpathSync(r); } catch { return r; }
+  });
+  const hit = roots.find((r) => real === r || real.startsWith(r.endsWith('/') ? r : r + '/'));
+  if (!hit) return { ok: false, reason: '只允许 /vol1~/vol20 或应用数据目录下的文件' };
+  let st;
+  try { st = fs.statSync(real); } catch (e) { return { ok: false, reason: '无法读取：' + e.code }; }
+  if (!st.isFile()) return { ok: false, reason: '不是普通文件' };
+  if (st.size > 32 * 1024 * 1024) return { ok: false, reason: '文件过大（上限 32MB）' };
+  return { ok: true, path: real };
+}
+
 async function refreshSource(src) {
   const startedAt = Date.now();
   try {
     let text;
     if (src.type === 'local') {
-      text = fs.readFileSync(src.url, 'utf8');
+      const chk = localPathAllowed(src.url);
+      if (!chk.ok) throw new Error('本地源路径不被允许：' + chk.reason);
+      text = fs.readFileSync(chk.path, 'utf8');
     } else {
       const buf = await fetchText(src.url, {
         'User-Agent': 'Mozilla/5.0 (XTE-IPTV/4.0)',
@@ -3436,6 +3480,13 @@ async function handleApi(req, res, parsed) {
     } else if (!srcUrl) {
       return sendJson(res, 400, { error: 'url required' });
     }
+    if (origin === 'url' && /^https?:\/\//i.test(srcUrl)) {
+      srcType = 'remote';
+    } else if (origin === 'url' && srcType === 'local') {
+      const chk = localPathAllowed(srcUrl);
+      if (!chk.ok) return sendJson(res, 400, { error: '本地源路径不被允许：' + chk.reason });
+      srcUrl = chk.path;
+    }
     const id = crypto.createHash('sha1')
       .update((srcUrl || content) + Date.now()).digest('hex').slice(0, 12);
     if (origin === 'upload' || origin === 'text') {
@@ -3499,6 +3550,16 @@ async function handleApi(req, res, parsed) {
     const src = sources.find((s) => s.id === id);
     if (!src) return sendJson(res, 404, { error: 'not found' });
     const body = JSON.parse(await readBody(req));
+    // v5.2.12：改地址/类型也必须过白名单，否则 PATCH 可以绕过 POST 的限制读到任意文件
+    if (body.url !== undefined || body.type !== undefined) {
+      const nextUrl = body.url !== undefined ? String(body.url).trim() : String(src.url || '');
+      const nextType = body.type !== undefined ? (body.type === 'local' ? 'local' : 'remote') : src.type;
+      if (nextType === 'local' && !/^https?:\/\//i.test(nextUrl)) {
+        const chk = localPathAllowed(nextUrl);
+        if (!chk.ok) return sendJson(res, 400, { error: '本地源路径不被允许：' + chk.reason });
+        body.url = chk.path;
+      }
+    }
     for (const k of ['name', 'url', 'enabled', 'autoRefresh', 'type']) {
       if (body[k] !== undefined) src[k] = body[k];
     }

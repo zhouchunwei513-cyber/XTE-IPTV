@@ -1,8 +1,14 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.11
+# XTE-IPTV 直播代理 (FPK) v5.2.12
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.11（当前）：防止密码哈希损坏导致永久锁死**
+- **v5.2.12（当前）：本地源路径白名单（商店审核第二轮）**
+  - 驳回原文：「本地播放源路径可读取 /etc/passwd，并接受 /tmp、/、./，未限制在 /vol*」。
+  - `localPathAllowed()`：绝对路径 + 无 `..` + `realpath` 落在 `/vol1~/vol20`、`DATA_DIR`、`XTE_LOCAL_SOURCE_ROOTS` 之内 + 普通文件 ≤32MB。
+  - **三处闸门，缺一处就能绕过**：`refreshSource()`（兜底）、`POST /api/sources`、`PATCH /api/sources/:id`。
+    新增任何「按用户给的路径读文件」的功能都必须复用 `localPathAllowed()`，**不要直接 `fs.readFileSync(userInput)`**。
+
+- **v5.2.11（上一版）：防止密码哈希损坏导致永久锁死**
   - 现象排查：曾以为「假哈希 `$scrypt$fake` 仍能登录」是绕过，实为 `config.authEnabled === false` 时
     `/api/auth/login` 按设计放行（`未启用认证时直接放行`）。**不要删掉这条分支**，否则关闭认证后无法登录后台。
   - 真实风险：`authPassHash` 不合格式 → `hashPass()` 永不为真 → **永久锁死**（只能手改 config.json）。
