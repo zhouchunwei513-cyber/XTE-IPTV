@@ -1,8 +1,18 @@
-# XTE-IPTV 直播代理 (FPK) v5.2.12
+# XTE-IPTV 直播代理 (FPK) v5.2.13
 
 ## 项目概览
 飞牛 NAS 上的 IPTV 直播代理服务。输出标准 HLS (m3u8 + TS)，无转码。
-- **v5.2.12（当前）：本地源路径白名单（商店审核第二轮）**
+- **v5.2.13（当前）：按飞牛开发文档加固本地路径校验**
+  - 官方原文照抄（改这块前必读）：所有接受用户路径的接口必须**后端**校验；只接受 `/vol*` 卷下绝对路径；
+    不能仅用 `startsWith('/vol')`；要防 `../`、`%2e%2e%2f`、`/vol1/share-other` 这类前缀伪装、符号链接。
+  - 现状：`localPathAllowed()` 根列表**只放 `/vol1~/vol20` + `DATA_DIR` + `XTE_LOCAL_SOURCE_ROOTS`**
+    （曾含裸 `/vol`，等于放行 `/vol/*`，已删）；解析用 `realpathSync` 后按 `base + '/'` 边界比对；
+    再 `lstat` 拒绝符号链接；含 `..`/控制字符/百分号解码后含 `..` 一律拒；只读普通文件 ≤32MB。
+  - `cmd/main` 启动前若端口已被占用 → 写 `TRIM_TEMP_LOGFILE`「启动失败：端口 … 已被其他程序占用…」并非零退出。
+  - 复核确认无需改动：`config/privilege` = `run-as: package` + 用户 `xte`（无 root 常驻）；`checkport=true` 已声明；
+    落盘文件名由服务端生成（`src_<sha1>.m3u`），不接受用户给路径写文件。
+
+- **v5.2.12（上一版）：本地源路径白名单（商店审核第二轮驳回）**
   - 驳回原文：「本地播放源路径可读取 /etc/passwd，并接受 /tmp、/、./，未限制在 /vol*」。
   - `localPathAllowed()`：绝对路径 + 无 `..` + `realpath` 落在 `/vol1~/vol20`、`DATA_DIR`、`XTE_LOCAL_SOURCE_ROOTS` 之内 + 普通文件 ≤32MB。
   - **三处闸门，缺一处就能绕过**：`refreshSource()`（兜底）、`POST /api/sources`、`PATCH /api/sources/:id`。

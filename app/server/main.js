@@ -42,7 +42,7 @@ function toAsciiHost(input) {
   return s;
 }
 
-const APP_VERSION = '5.2.12';
+const APP_VERSION = '5.2.13';
 
 // ---------------------------------------------------------------------------
 // 路径与配置
@@ -2424,8 +2424,10 @@ setInterval(() => {
 const LOCAL_SOURCE_EXTRA_ROOTS = (process.env.XTE_LOCAL_SOURCE_ROOTS || '')
   .split(':').map((x) => x.trim()).filter(Boolean);
 function localSourceRoots() {
-  const roots = ['/vol'];
-  for (let i = 0; i <= 20; i++) roots.push('/vol' + i);
+  // v5.2.13：不再放行裸 '/vol'（商店文档明确「不能仅用 startsWith('/vol') 判断」），
+  // 只认 /vol1~/vol20 这类具体卷根 + 自身数据目录（+ 部署方显式追加的根）。
+  const roots = [];
+  for (let i = 1; i <= 20; i++) roots.push('/vol' + i);
   roots.push(DATA_DIR);
   return roots.concat(LOCAL_SOURCE_EXTRA_ROOTS);
 }
@@ -2434,6 +2436,15 @@ function localPathAllowed(rawPath) {
   if (!p) return { ok: false, reason: '路径为空' };
   if (!p.startsWith('/')) return { ok: false, reason: '必须是绝对路径（相对路径一律拒绝）' };
   if (p.split('/').includes('..')) return { ok: false, reason: '路径不能包含 ..' };
+  if (/[\u0000-\u001f]/.test(p)) return { ok: false, reason: '路径包含非法控制字符' };
+  // 编码绕过：本服务不对路径做百分号解码，但显式拒绝形如 %2e%2e%2f 的穿越写法，
+  // 避免将来有人在链路上加了 decodeURIComponent 就复活成漏洞（文档「不支持的编码应拒绝」）。
+  {
+    const dec = p.replace(/%([0-9a-fA-F]{2})/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
+    if (dec !== p && (dec.split('/').includes('..') || dec.includes('\0'))) {
+      return { ok: false, reason: '路径包含非法编码' };
+    }
+  }
   let real;
   try {
     real = fs.realpathSync(p);
@@ -2443,10 +2454,15 @@ function localPathAllowed(rawPath) {
   const roots = localSourceRoots().map((r) => {
     try { return fs.realpathSync(r); } catch { return r; }
   });
-  const hit = roots.find((r) => real === r || real.startsWith(r.endsWith('/') ? r : r + '/'));
+  // 按完整目录边界比对（/vol1/share-other 不会被 /vol1/share 放行；/volume-fake 也不会命中 /volN）
+  const hit = roots.find((r) => {
+    const base = r.endsWith('/') ? r.slice(0, -1) : r;
+    return base && (real === base || real.startsWith(base + '/'));
+  });
   if (!hit) return { ok: false, reason: '只允许 /vol1~/vol20 或应用数据目录下的文件' };
   let st;
-  try { st = fs.statSync(real); } catch (e) { return { ok: false, reason: '无法读取：' + e.code }; }
+  try { st = fs.lstatSync(real); } catch (e) { return { ok: false, reason: '无法读取：' + e.code }; }
+  if (st.isSymbolicLink()) return { ok: false, reason: '不允许符号链接' };
   if (!st.isFile()) return { ok: false, reason: '不是普通文件' };
   if (st.size > 32 * 1024 * 1024) return { ok: false, reason: '文件过大（上限 32MB）' };
   return { ok: true, path: real };

@@ -62,6 +62,13 @@ start_process() {
         return 1
     fi
 
+    # 商店文档要求：启动前自检端口，并把可读原因写进 TRIM_TEMP_LOGFILE 后非零退出
+    if port_listening; then
+        log_msg "port ${SERVICE_PORT} already in use, refuse to start"
+        echo "启动失败：端口 ${SERVICE_PORT} 已被其他程序占用，请在设置中更换服务端口后重试。" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    fi
+
     log_msg "Starting XTE node=${NODE_BIN} port=${SERVICE_PORT} DATA_DIR=${DATA_DIR}"
 
     # 后台常驻：崩溃后 3 秒自动重启；node 直接在该 shell 中运行，
